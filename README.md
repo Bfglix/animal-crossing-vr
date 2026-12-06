@@ -172,10 +172,6 @@ Tool shortcuts work during normal outdoor movement and use tools in your pockets
 
 On PC, **F5** also toggles first person. Custom SteamVR bindings can differ; change them in **SteamVR → Settings → Controllers → Manage Controller Bindings**. [PC installation](#windows-pc-vr).
 
-## Source code
-
-- **PICO 4 Ultra (this fork):** the `pico/standalone` branch holds the shared game code with this fork's changes. The PICO-specific parts (the Android app, OpenXR layer, installer and build tools) are not published in this repository. Ready-to-install builds are on the [Releases page](https://github.com/Bfglix/animal-crossing-vr/releases).
-- **Upstream PC build:** [`master`](https://github.com/LiquidAzir/animal-crossing-vr/tree/master) in [LiquidAzir/animal-crossing-vr](https://github.com/LiquidAzir/animal-crossing-vr).
 
 ## Credits & lineage
 
