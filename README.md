@@ -52,14 +52,61 @@ These were found on PICO, but they come from shared game code, so they fix every
 
 ### Standalone PICO 4 Ultra
 
-1. **Enable developer mode on the headset.** Open **Settings → General → About** and tap **Software Version** repeatedly until developer mode turns on. Then turn on **USB debugging** under **Developer**.
-2. **Get ADB on Windows.** Install [SideQuest's Advanced Installer](https://sidequestvr.com/setup-howto), or extract Google's [platform-tools](https://developer.android.com/tools/releases/platform-tools) beside the installer (`Install-Pico.cmd`) once you have extracted the package, so that `platform-tools/adb.exe` sits next to it.
-3. **Connect the headset by USB** and accept the USB-debugging prompt inside it.
-4. Download the standalone package from [this repository's Releases page](https://github.com/Bfglix/animal-crossing-vr/releases) and extract it completely.
-5. Close Animal Crossing on the headset if it is running. Open **`Install-Pico.cmd`** and select your own disc image when asked. It installs the APK and copies the ROM. A large ROM can take several minutes. See [Installing your game ROM](#installing-your-game-rom) for which dumps are accepted and how to replace one.
-6. Unplug the cable. In the PICO **Library**, switch the source filter to **Unknown**, then open **Animal Crossing**. If a hand-tracking prompt appears, wake your controllers.
+You install the game's APK on the headset, then copy your disc image into the game's ROM folder on the headset. You need the headset, its USB cable, a Windows PC and your own disc image (see [Which dump works](#which-dump-works)).
 
-**Updating:** run the installer from the new package again. Your ROM, saves and settings are kept; do not uninstall or clear app data. If Animal Crossing is already installed from a different release, back up your saves first (see **MANUAL.md** in the release package): Android cannot update an app with an APK signed by a different key.
+#### 1. Prepare the headset
+
+1. Open **Settings → General → About** and tap **Software Version** repeatedly until developer mode turns on. Then turn on **USB debugging** under **Developer**.
+2. Connect the headset to the PC with the USB cable. Put the headset on and accept the USB-debugging prompt.
+
+#### 2. Prepare the PC
+
+1. Download Google's [platform-tools for Windows](https://developer.android.com/tools/releases/platform-tools) and extract it to `C:\platform-tools`.
+2. From [this repository's Releases page](https://github.com/Bfglix/animal-crossing-vr/releases/latest), download **`AnimalCrossing-PICO-v0.9.3-pico1.apk`** and save it in `C:\platform-tools`.
+3. Copy your disc image into `C:\platform-tools` and rename it **`AnimalCrossing.iso`**. If your file is a `.ciso` or `.gcm`, keep that extension and use it in the commands below.
+4. Open `C:\platform-tools` in File Explorer, type `cmd` in the address bar and press Enter. A Command Prompt opens in that folder.
+5. Type `adb devices` and press Enter. Your headset must be listed as `device`. If it says `unauthorized`, accept the prompt in the headset and try again.
+
+#### 3. Install the APK
+
+```bat
+adb install -r AnimalCrossing-PICO-v0.9.3-pico1.apk
+```
+
+Wait until it prints `Success`.
+
+#### 4. Put the ROM in the game's folder
+
+The game reads the ROM only from this folder on the headset:
+
+```text
+/data/data/com.liquidazir.animalcrossingquest/files/rom/
+```
+
+This is the game's private storage. Windows Explorer, SideQuest's file browser and the headset's file manager cannot open it, so a ROM copied to the headset's normal storage (Download, Android/data, etc.) is not found. Copy it with these two commands:
+
+```bat
+adb shell run-as com.liquidazir.animalcrossingquest mkdir -p files/rom
+adb exec-in run-as com.liquidazir.animalcrossingquest sh -c "cat > files/rom/AnimalCrossing.iso" < AnimalCrossing.iso
+```
+
+Use **Command Prompt**, not PowerShell: PowerShell does not accept the `<` in the second command. The copy shows no progress; a full-size `.iso` can take several minutes. Wait until the prompt comes back.
+
+To check the copy, run:
+
+```bat
+adb shell run-as com.liquidazir.animalcrossingquest ls -l files/rom
+```
+
+The size it shows must match the size in bytes of your file on the PC (right-click it → **Properties**).
+
+#### 5. Play
+
+Unplug the cable. In the PICO **Library**, switch the source filter to **Unknown**, then open **Animal Crossing**.
+
+> **Shortcut:** the release ZIP (`AnimalCrossing-PICO-v0.9.3-pico1.zip`) contains `Install-Pico.cmd`, which does steps 3 and 4 for you and verifies the copy. Extract the ZIP, put `platform-tools` inside the extracted folder, close the game on the headset, and double-click `Install-Pico.cmd`.
+
+**Updating:** install the new APK with step 3 only. Your ROM, saves and settings are kept. Do not uninstall the game or clear its data: that deletes the ROM and your saves. If `adb install` fails with `INSTALL_FAILED_UPDATE_INCOMPATIBLE`, the copy on your headset came from a different build; back up your saves first (see **MANUAL.md** in the release ZIP) before uninstalling it.
 
 ### Windows PC VR
 
@@ -88,7 +135,7 @@ To make your own dump from a disc you own, use a homebrew disc-dumping tool such
 
 ### PICO 4 Ultra: with the installer (Windows)
 
-`Install-Pico.cmd` handles the ROM as part of [step 5 of the installation](#standalone-pico-4-ultra):
+The [installation steps](#standalone-pico-4-ultra) copy the ROM by hand (step 4). The `Install-Pico.cmd` shortcut in the release ZIP does it for you:
 
 1. After the APK installs, it asks you to choose a disc image. It skips the question if a ROM is already on the headset.
 2. It checks the file's extension and its disc header. A file that is not a `GAFE01` revision 0 GameCube image is rejected before anything is copied.
@@ -123,7 +170,7 @@ The installer and `device_data.py` never overwrite a ROM that is already on the 
 adb shell run-as com.liquidazir.animalcrossingquest rm -f files/rom/AnimalCrossing.iso files/rom/AnimalCrossing.gcm files/rom/AnimalCrossing.ciso
 ```
 
-Then run the installer again and choose the new file. This removes only the ROM: your saves and settings stay. Do not uninstall the app or clear its data to replace the ROM, because that also deletes your saves.
+Then copy the new file as in [step 4 of the installation](#4-put-the-rom-in-the-games-folder), or run the installer again and choose it. This removes only the ROM: your saves and settings stay. Do not uninstall the app or clear its data to replace the ROM, because that also deletes your saves.
 
 Keep only one ROM on the headset. If there is more than one, the game loads whichever it finds first.
 
