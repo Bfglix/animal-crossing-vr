@@ -32,16 +32,13 @@ All versions require your own **Animal Crossing USA Rev 0 (GAFE01_00)** disc ima
 - **PICO 4 Ultra support.** The app launches in immersive mode on PICO OS and binds the native `pico4_controller` profile on both hands, with a generic controller profile as a fallback. The Windows installer recognises PICO headsets.
 - **3D trees.** In VR, the flat tree cards become solid low-poly trunks wrapped in their own bark: broadleaf trees spread into four roots and taper, cedars taper more, and palm trunks are stacked segments, swollen at the ground and gently bowed. Stumps and the trunk pieces that fall when you chop a tree are solid too, and they line up with where the tree splits. Canopies, fruit, coconuts and lights sit centred on their trunks, also during the shake and chop animations. Broadleaf canopies are drawn a second time, a quarter turn around the trunk, so the leaves have volume from every side.
 - **Tree detail setting.** Full-detail trunks are used within a chosen distance of you, and a cheaper solid trunk beyond it. Choose **Tree detail** in VR Settings: all cheap; full detail within 2, 3, 5 (default), 8, 12, 24 or 48 tiles; or all full. The change applies immediately.
-- **Sharper tree textures.** Tree textures are upscaled 4× with an edge-preserving filter (Scale2x twice) and mipmapped, so close trees look crisp and distant trees don't shimmer.
 - **Arm IK body.** In first person you see your character's body and arms. Each arm bends toward its controller, and held tools and items follow your hands. The body is scaled to a person's arm reach, with its feet on the ground and its shoulders under your head. Toggle it with **Arm IK** in VR Settings (on by default).
-- **Seat in the intro train.** In VR you sit on a seat facing Rover across the aisle, at a passenger's eye height, and he looks at you while he talks. The open back of the carriage is closed with a door wall and another row of seats. Set `vr_intro_seat_view = 0` in the game's settings file to use the original camera position.
+
 
 ### Quality-of-life changes
-
+- **Seat in the intro train.** In VR you sit on a seat facing Rover across the aisle, at a passenger's eye height, and he looks at you while he talks. The open back of the carriage is closed with a door wall and another row of seats. Set `vr_intro_seat_view = 0` in the game's settings file to use the original camera position.
 - **Menus no longer flatten the world.** Opening the inventory or another game menu used to swap the view for a flat snapshot. Now the world keeps rendering in 3D, paused, with the menu floating over it, and the sky stays visible behind it.
 - **Full-view fades and door transitions.** Fades and the door wipe now cover your whole view, edge to edge, instead of a floating panel in front of you.
-- **No forced camera turns.** Starting a conversation no longer snaps your view toward the villager, and walking through a door no longer drags your view along the doorway animation. You turn your own head.
-- **Steady intro view.** The intro train scene no longer shakes the camera or swings it toward Rover.
 
 ### Crash fixes
 
