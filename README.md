@@ -4,7 +4,7 @@ Play Animal Crossing in first-person VR, **standalone on PICO 4 Ultra**.
 
 > **This repository is a fork of [LiquidAzir/animal-crossing-vr](https://github.com/LiquidAzir/animal-crossing-vr).** The upstream project made the VR port for Windows/SteamVR. This fork adds PICO 4 Ultra support, a set of new VR features and quality-of-life changes, and fixes for crashes found along the way. Upstream is based on [ACGC-PC-Port](https://github.com/flyngmt/ACGC-PC-Port) and [ac-decomp](https://github.com/ACreTeam/ac-decomp).
 
-**Quick links:** [PICO 4 Ultra release](#pico-4-ultra-release) · [What's new in this fork](#whats-new-in-this-fork) · [Installation](#installation) · [VR controls](#vr-controls) · [Source code](#source-code)
+**Quick links:** [PICO 4 Ultra release](#pico-4-ultra-release) · [What's new in this fork](#whats-new-in-this-fork) · [Installation](#installation) · [Installing your game ROM](#installing-your-game-rom) · [VR controls](#vr-controls) · [Source code](#source-code)
 
 ## PICO 4 Ultra release
 
@@ -56,10 +56,10 @@ These were found on PICO, but they come from shared game code, so they fix every
 ### Standalone PICO 4 Ultra
 
 1. **Enable developer mode on the headset.** Open **Settings → General → About** and tap **Software Version** repeatedly until developer mode turns on. Then turn on **USB debugging** under **Developer**.
-2. **Get ADB on Windows.** Install [SideQuest's Advanced Installer](https://sidequestvr.com/setup-howto), or extract Google's [platform-tools](https://developer.android.com/tools/releases/platform-tools) beside the installer (`Install-Quest.cmd`) once you have extracted the package, so that `platform-tools/adb.exe` sits next to it.
+2. **Get ADB on Windows.** Install [SideQuest's Advanced Installer](https://sidequestvr.com/setup-howto), or extract Google's [platform-tools](https://developer.android.com/tools/releases/platform-tools) beside the installer (`Install-Pico.cmd`) once you have extracted the package, so that `platform-tools/adb.exe` sits next to it.
 3. **Connect the headset by USB** and accept the USB-debugging prompt inside it.
 4. Download the standalone package from [this repository's Releases page](https://github.com/Bfglix/animal-crossing-vr/releases) and extract it completely.
-5. Close Animal Crossing on the headset if it is running. Open **`Install-Quest.cmd`** and select your own disc image when asked. It installs the APK and copies the ROM. A large ROM can take several minutes.
+5. Close Animal Crossing on the headset if it is running. Open **`Install-Pico.cmd`** and select your own disc image when asked. It installs the APK and copies the ROM. A large ROM can take several minutes. See [Installing your game ROM](#installing-your-game-rom) for which dumps are accepted and how to replace one.
 6. Unplug the cable. In the PICO **Library**, switch the source filter to **Unknown**, then open **Animal Crossing**. If a hand-tracking prompt appears, wake your controllers.
 
 **Updating:** run the installer from the new package again. Your ROM, saves and settings are kept; do not uninstall or clear app data. If Animal Crossing is already installed from a different release, back up your saves first ([manual setup and save backups](quest/MANUAL.md)): Android cannot update an app with an APK signed by a different key.
@@ -67,6 +67,83 @@ These were found on PICO, but they come from shared game code, so they fix every
 ### Windows PC VR
 
 PC VR is provided by the upstream project; follow its [PC installation guide](https://github.com/LiquidAzir/animal-crossing-vr#windows-pc-vr). This fork's changes have not been built or tested for PC VR.
+
+## Installing your game ROM
+
+The game runs from your own copy of the GameCube disc. No game data is included, so the app does nothing until a ROM is installed.
+
+### Which dump works
+
+| Requirement | Accepted |
+|---|---|
+| Game | Animal Crossing, **USA**, **revision 0** |
+| Game ID | `GAFE01`, revision `00` (`GAFE01_00`) |
+| File format | `.iso`, `.gcm` or `.ciso` |
+| Not accepted | Other regions or revisions, `.rvz`, `.gcz`, `.wia`, `.zip`, `.7z` |
+
+To check a dump, add it to [Dolphin](https://dolphin-emu.org/), right-click it, choose **Properties → Info**, and confirm the game ID is `GAFE01` and the revision is `0`.
+
+If your dump is in another format, convert it first: in Dolphin, right-click the game, choose **Convert File…**, set **Format** to **ISO**, and save it. Renaming a file does not convert it. Extract `.zip` or `.7z` archives before you select the file.
+
+A full 1:1 `.iso` of the USA Rev 0 disc has SHA-1 `2d2b1fa3883f49af779ce9ca133db3be17be8f32` (from [docs/extract_game.md](docs/extract_game.md)). A `.ciso` has a different hash. The installer does not use this hash. It reads the disc header instead.
+
+To make your own dump from a disc you own, use a homebrew disc-dumping tool such as [CleanRip](https://wiibrew.org/wiki/CleanRip) on a Wii.
+
+### PICO 4 Ultra: with the installer (Windows)
+
+`Install-Pico.cmd` handles the ROM as part of [step 5 of the installation](#standalone-pico-4-ultra):
+
+1. After the APK installs, it asks you to choose a disc image. It skips the question if a ROM is already on the headset.
+2. It checks the file's extension and its disc header. A file that is not a `GAFE01` revision 0 GameCube image is rejected before anything is copied.
+3. It copies the ROM into the game's private storage on the headset as `files/rom/AnimalCrossing.<ext>`, then compares the size and SHA-256 hash of the copy with the original. A failed or partial copy is deleted.
+
+If you cancel the file dialog, the app stays installed without a ROM. Run `Install-Pico.cmd` again when your dump is ready.
+
+To skip the dialog, give the ROM path on the command line:
+
+```bat
+Install-Pico.cmd -RomPath "D:\Games\AnimalCrossing.iso"
+```
+
+Do not copy the ROM onto the headset with a file manager or SideQuest's file browser. The game reads only its private app storage, which those tools cannot reach.
+
+### PICO 4 Ultra: manually (macOS, Linux or Windows)
+
+You need ADB and Python 3. Use `device_data.py` from the release package, as described in [manual setup](quest/MANUAL.md):
+
+```sh
+adb devices    # note your headset's serial
+python3 device_data.py --adb /path/to/adb --serial YOUR_HEADSET_SERIAL --rom /path/to/AnimalCrossing.iso
+```
+
+This helper checks only the file extension, not the disc header, so [confirm your dump](#which-dump-works) first.
+
+### Replacing the ROM
+
+The installer and `device_data.py` never overwrite a ROM that is already on the headset. To swap it, for example after installing the wrong dump, close the game and delete the old ROM first:
+
+```sh
+adb shell run-as com.liquidazir.animalcrossingquest rm -f files/rom/AnimalCrossing.iso files/rom/AnimalCrossing.gcm files/rom/AnimalCrossing.ciso
+```
+
+Then run the installer again and choose the new file. This removes only the ROM: your saves and settings stay. Do not uninstall the app or clear its data to replace the ROM, because that also deletes your saves.
+
+Keep only one ROM on the headset. If there is more than one, the game loads whichever it finds first.
+
+### Windows PC build
+
+A PC build looks for a `.iso`, `.gcm` or `.ciso` file in the folder it is started from, then in `orig/`, then in `rom/`. For a build made with `build_pc.sh`, put your disc image in `pc/build32/bin/rom/` and start `pc/build32/bin/AnimalCrossing.exe`. For the upstream PC VR release, follow its [installation guide](https://github.com/LiquidAzir/animal-crossing-vr#windows-pc-vr).
+
+### ROM troubleshooting
+
+| Installer message | What to do |
+|---|---|
+| *RVZ/ZIP files are not supported* | Convert the dump to `.iso` in Dolphin, or extract the archive. |
+| *different or invalid disc header* | The dump is not USA revision 0, or it is not a GameCube image. Check it in Dolphin. |
+| *The disc image is incomplete* / *Invalid CISO disc header* | The file is truncated or damaged. Dump or copy it again. |
+| *ROM transfer verification failed* | The USB copy was interrupted. Check the cable and run the installer again. |
+| *The app is installed but has no ROM* | Run the installer again, or pass `-RomPath`. |
+| *Your existing headset ROM … have been kept* | A ROM is already installed. To change it, see [Replacing the ROM](#replacing-the-rom). |
 
 ## VR controls
 
