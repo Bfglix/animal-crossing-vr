@@ -865,14 +865,118 @@ void pc_gx_draw_pending(void) {
     g_gx.pending_verts = 0;
 }
 
-/* VR ortho routing state: which FBO class the last batch targeted */
+/* VR ortho routing state: which target the last batch went to
+ * (0 = eye, 1 = UI panel, 2 = head-locked screen layer) */
 static int s_vr_ui_routed = 0;
+/* VR draw phases from display-list markers (pc_platform.h, PC_NOOP_VR_*):
+ * menu = a submenu's own draws (UI panel, game matrices, world stays stereo);
+ * screen = fades and wipes (head-locked layer over the whole view). */
+static int s_vr_menu_phase = 0;
+static int s_vr_screen_phase = 0;
+/* Either phase draws with the game's own camera, not the head-tracked eyes */
+#define PC_GX_VR_FLAT_PHASE() (s_vr_menu_phase || s_vr_screen_phase)
 
 void GXSetViewport(f32 left, f32 top, f32 wd, f32 ht, f32 nearz, f32 farz);
 void GXSetScissor(u32 left, u32 top, u32 wd, u32 ht);
 
+static void pc_gx_reapply_viewport_scissor(void);
+
+/* Bind the target a batch (or an EFB copy) belongs to: 0 eye, 1 UI panel,
+ * 2 head-locked screen layer. Runs identically in both eye passes. */
+static void pc_gx_vr_route(int want) {
+    if (want == s_vr_ui_routed) return;
+    s_vr_ui_routed = want;
+    pc_vr_bind_ui_target(want);
+    pc_gx_reapply_viewport_scissor();
+    /* Mask/blend policy differs per target (UI forces alpha coverage) */
+    pc_gx_dirty_set(PC_GX_DIRTY_BLEND | PC_GX_DIRTY_COLOR_MASK);
+}
+
+int pc_gx_vr_flat_phase(void) {
+    return pc_vr_in_scene_pass() && PC_GX_VR_FLAT_PHASE();
+}
+
+/* Diagnostics: batches drawn per phase in the left pass of the last frame,
+ * and, in a traced frame, what ran between consecutive markers. */
+static int s_vr_menu_draws, s_vr_screen_draws, s_vr_flushes;
+static int s_vr_trace, s_vr_trace_len;
+static char s_vr_trace_buf[768];
+static int s_vr_trace_cmds, s_vr_trace_tris, s_vr_trace_flushes;
+
 void pc_gx_vr_reset_routing(void) {
+    extern u32 pc_frame_counter;
+    static u32 last_log_frame;
+
+    if (pc_vr_current_eye() == 0) {
+        if (s_vr_trace && s_vr_trace_len > 0) {
+            printf("[VRLayers] markers (cmds/tris/batches before each):%s | after: %d/%d/%d\n",
+                   s_vr_trace_buf, pc_emu64_frame_cmds - s_vr_trace_cmds,
+                   pc_emu64_frame_tri_cmds - s_vr_trace_tris, s_vr_flushes - s_vr_trace_flushes);
+        }
+        s_vr_trace = 0;
+        s_vr_trace_len = 0;
+        s_vr_trace_buf[0] = '\0';
+        if ((s_vr_menu_draws > 0 || s_vr_screen_draws > 0) && pc_frame_counter - last_log_frame >= 144u) {
+            last_log_frame = pc_frame_counter;
+            printf("[VRLayers] menu-panel batches=%d screen-layer batches=%d\n", s_vr_menu_draws,
+                   s_vr_screen_draws);
+            s_vr_trace = 1; /* trace this frame's markers */
+        }
+        s_vr_menu_draws = 0;
+        s_vr_screen_draws = 0;
+        s_vr_flushes = 0;
+        s_vr_trace_cmds = pc_emu64_frame_cmds;
+        s_vr_trace_tris = pc_emu64_frame_tri_cmds;
+        s_vr_trace_flushes = 0;
+    }
     s_vr_ui_routed = 0;
+    s_vr_menu_phase = 0;
+    s_vr_screen_phase = 0;
+}
+
+void pc_gx_vr_marker(unsigned int tag) {
+    int menu = s_vr_menu_phase, screen = s_vr_screen_phase;
+
+    if (!pc_vr_in_scene_pass()) {
+        return;
+    }
+    switch (tag) {
+        case PC_NOOP_VR_MENU_BEGIN:   menu = 1; break;
+        case PC_NOOP_VR_MENU_END:     menu = 0; break;
+        case PC_NOOP_VR_SCREEN_BEGIN: screen = 1; break;
+        case PC_NOOP_VR_SCREEN_END:   screen = 0; break;
+        default: return;
+    }
+    if (s_vr_trace && pc_vr_current_eye() == 0) {
+        static const char* names[] = { "M+", "M-", "S+", "S-" };
+        int n = snprintf(s_vr_trace_buf + s_vr_trace_len, sizeof(s_vr_trace_buf) - s_vr_trace_len,
+                         " %d/%d/%d %s", pc_emu64_frame_cmds - s_vr_trace_cmds,
+                         pc_emu64_frame_tri_cmds - s_vr_trace_tris, s_vr_flushes - s_vr_trace_flushes,
+                         names[tag - PC_NOOP_VR_MENU_BEGIN]);
+        if (n > 0 && s_vr_trace_len + n < (int)sizeof(s_vr_trace_buf)) s_vr_trace_len += n;
+        s_vr_trace_cmds = pc_emu64_frame_cmds;
+        s_vr_trace_tris = pc_emu64_frame_tri_cmds;
+        s_vr_trace_flushes = s_vr_flushes;
+    }
+    if (menu == s_vr_menu_phase && screen == s_vr_screen_phase) {
+        return;
+    }
+    /* Vertices already submitted belong to the phase they were drawn in */
+    pc_gx_flush_if_begin_complete();
+    /* Draw the deferred run with the routing and matrices it was built for,
+     * then make every program re-upload its view-dependent groups. */
+    pc_gx_draw_pending();
+    s_vr_menu_phase = menu;
+    s_vr_screen_phase = screen;
+    pc_gx_dirty_set(PC_GX_DIRTY_PROJECTION | PC_GX_DIRTY_MODELVIEW | PC_GX_DIRTY_FOG |
+                    PC_GX_DIRTY_BLEND | PC_GX_DIRTY_COLOR_MASK);
+    /* Bind the menu's target right away: a menu copies the screen behind its
+     * windows (EFB copies read the bound target) before drawing anything. */
+    if (menu != 0) {
+        pc_gx_vr_route(1);
+    } else if (s_vr_ui_routed == 1 && !screen) {
+        pc_gx_vr_route(0);
+    }
 }
 
 static void pc_gx_reapply_viewport_scissor(void) {
@@ -887,7 +991,7 @@ static void pc_gx_reapply_viewport_scissor(void) {
 static void pc_gx_current_modelview(float mv44[16]) {
     const float* src = (const float*)g_gx.pos_mtx[g_gx.current_mtx];
     if (pc_vr_in_scene_pass() && g_gx.projection_type == GX_PERSPECTIVE &&
-        !pc_vr_flat_scene_active()) {
+        !PC_GX_VR_FLAT_PHASE()) {
         /* posmtx' = X * (V*M): re-anchor the combined game view/model into
          * head-tracked eye space. Preserve the uniform upload arithmetic. */
         const float* X = pc_vr_view_correction();
@@ -911,7 +1015,7 @@ static void pc_gx_current_modelview(float mv44[16]) {
 #if defined(__ANDROID__) && PC_GX_ANDROID_BATCH_CLIP
 static int pc_gx_reject_offscreen_batch(int prim, GLuint shader) {
     float mv44[16];
-    if (!shader || !pc_vr_in_scene_pass() || pc_vr_flat_scene_active() ||
+    if (!shader || !pc_vr_in_scene_pass() || PC_GX_VR_FLAT_PHASE() ||
         g_gx.projection_type != GX_PERSPECTIVE ||
         (prim != GX_TRIANGLES && prim != GX_QUADS) || g_gx.pending_verts != 0)
         return 0;
@@ -925,6 +1029,7 @@ static int pc_gx_reject_offscreen_batch(int prim, GLuint shader) {
 void pc_gx_flush_vertices(void) {
     int count = g_gx.current_vertex_idx - g_gx.pending_verts;
     if (count <= 0) return;
+    if (pc_vr_current_eye() == 0) s_vr_flushes++;
 
     Uint64 flush_start = pc_profiler_begin_timer();
     pc_profiler_add_count_flush();
@@ -952,18 +1057,19 @@ void pc_gx_flush_vertices(void) {
      * ortho-phase raster state never leaks into later perspective draws; only
      * the vertex draw is dropped in the right pass (UI is drawn once, left). */
     if (pc_vr_in_scene_pass()) {
-        /* Flat-scene (game submenu open): EVERYTHING — including its 3D
-         * item models and world prerender — renders to the UI panel with
-         * the game's own matrices, once (left pass). */
-        int want_ui = (g_gx.projection_type == GX_ORTHOGRAPHIC) ||
-                      pc_vr_flat_scene_active();
-        if (want_ui != s_vr_ui_routed) {
-            s_vr_ui_routed = want_ui;
-            pc_vr_bind_ui_target(want_ui);
-            pc_gx_reapply_viewport_scissor();
-            /* Mask/blend policy differs per target (UI forces alpha
-             * coverage) — reapply on every routing switch */
-            pc_gx_dirty_set(PC_GX_DIRTY_BLEND | PC_GX_DIRTY_COLOR_MASK);
+        /* Menu phase (a submenu's own draws): everything — its 3D item
+         * models included — renders to the UI panel with the game's own
+         * matrices, once (left pass); the world around it stays stereo.
+         * Screen phase (fades, wipes — the door wipe is a perspective
+         * mesh): everything goes to the head-locked layer that covers the
+         * whole view, again with the game's own matrices. */
+        int want_ui = s_vr_menu_phase ? 1
+                    : s_vr_screen_phase ? 2
+                    : g_gx.projection_type == GX_ORTHOGRAPHIC ? 1 : 0;
+        pc_gx_vr_route(want_ui);
+        if (pc_vr_current_eye() == 0) {
+            if (s_vr_menu_phase) s_vr_menu_draws++;
+            else if (want_ui == 2) s_vr_screen_draws++;
         }
         if (want_ui && pc_vr_skip_ui_draws()) {
             g_gx.current_vertex_idx = g_gx.pending_verts;
@@ -974,7 +1080,7 @@ void pc_gx_flush_vertices(void) {
 
     /* Draw once behind the outdoor world, after the current lookAt and eye
      * routing are known. Never draw behind inventory item previews or UI. */
-    if (g_gx.projection_type == GX_PERSPECTIVE && !pc_vr_flat_scene_active()) {
+    if (g_gx.projection_type == GX_PERSPECTIVE && !PC_GX_VR_FLAT_PHASE()) {
         int vr = pc_vr_in_scene_pass();
         if (vr) pc_vr_set_scene_depth_range(g_gx.viewport[4], g_gx.viewport[5]);
         pc_sky_draw(vr ? pc_vr_eye_projection() : (const float*)g_gx.projection_mtx,
@@ -1017,7 +1123,7 @@ void pc_gx_flush_vertices(void) {
             loc = UL(projection);
             if (loc >= 0) {
                 if (pc_vr_in_scene_pass() && g_gx.projection_type == GX_PERSPECTIVE &&
-                    !pc_vr_flat_scene_active())
+                    !PC_GX_VR_FLAT_PHASE())
                     glUniformMatrix4fv(loc, 1, GL_TRUE, pc_vr_eye_projection());
                 else
                     glUniformMatrix4fv(loc, 1, GL_TRUE, (float*)g_gx.projection_mtx);
@@ -1246,7 +1352,7 @@ void pc_gx_flush_vertices(void) {
         if (dirty & PC_GX_DIRTY_FOG) {
             GLfloat fog_s = g_gx.fog_start, fog_e = g_gx.fog_end;
             if (pc_vr_in_scene_pass() && g_gx.projection_type == GX_PERSPECTIVE &&
-                !pc_vr_flat_scene_active()) {
+                !PC_GX_VR_FLAT_PHASE()) {
                 /* VR view space is meters; fog ranges are game units.
                  * Flat-scene renders with game-unit matrices — scaling fog
                  * there would fog-wash the submenu's world prerender. */

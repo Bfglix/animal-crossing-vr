@@ -1,0 +1,1259 @@
+/* VR solid tree trunks.
+ *
+ * Trees, palms and cedars are flat cut-out cards authored for the fixed
+ * overhead camera; in VR their trunks read as paper. This turns the trunk
+ * cards - the standing trunks, the stumps, and the trunk pieces that fall in
+ * the chop animation - into solid, round trunks. Leaves and every other card
+ * are left exactly as they are.
+ *
+ * The trunk is a low-poly round trunk along the card's own trunk line (the
+ * card's plane and texture mapping are fitted from its vertices; a vertex
+ * that leaves the plane, such as a root flap, is left out of the fit),
+ * standing upright. Its radius is a fixed share of the card's width, the same
+ * rule for a species' standing trunk, its stump and its falling piece, so the
+ * two halves of a chopped tree match where it splits. Broadleaf and cedar
+ * trunks are 8-sided, spread into four roots at the ground and taper toward
+ * the top (the cedar more); palm trunks are 6-sided stacked segments, each
+ * wider at its foot, swollen near the ground, the standing trunk bowed. The
+ * falling piece is closed at both ends. Beyond the solid range a cheaper
+ * trunk stands in: 6 sides, tapering, no roots, open at both ends (its top
+ * is in the canopy, its foot on the ground), so every tree reads as solid.
+ *
+ * The trunk sprite's bark is wrapped around the cylinder: a band of columns
+ * from the middle of the sprite runs once around the trunk and back (so the
+ * texture meets itself without a seam), and down the trunk over the rows
+ * where that band is solid bark. Normals point out of the trunk, for the
+ * cards' lighting, and every triangle is wound like the card's own front
+ * faces with its front outside, so back-face culling keeps working.
+ *
+ * The leaves are not reshaped, only moved: each canopy (and the fruit,
+ * coconuts and lights on it) is drawn centred over its trunk, by the offset
+ * between its tree type's standing canopy and trunk - in the standing
+ * frame, or turned into the shake and chop animations' frame (x up, y the
+ * standing -x). Broadleaf canopies get volume from a second copy of their
+ * leaves turned a quarter turn around the trunk. Results are cached per
+ * list.
+ *
+ * The textures of every tree list converted are registered, so the texture
+ * loader can draw them upscaled (pc_tree3d_hq_texture).
+ */
+
+#include <math.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define PC_T3D_SEGMENTS 8         /* around a broadleaf or cedar trunk (even) */
+#define PC_T3D_PALM_SEGMENTS 6    /* around a palm trunk (even) */
+#define PC_T3D_MAX_RINGS 8        /* cross-sections along the trunk */
+#define PC_T3D_RADIUS 0.17        /* radius, as a share of the card's width */
+#define PC_T3D_FLARE 0.3          /* broadleaf, cedar: extra radius all round at the ground */
+#define PC_T3D_ROOT 1.0           /* extra radius at a root's tip at the ground (every other side) */
+#define PC_T3D_FLARE_HEIGHT 1.8   /* flare and root height, in radii */
+#define PC_T3D_TAPER_BROADLEAF 0.8 /* radius at the top, share of the radius above the flare */
+#define PC_T3D_TAPER_CEDAR 0.65
+#define PC_T3D_PALM_SEGMENT 3.2   /* palm segment length, in radii */
+#define PC_T3D_PALM_MAX_SEGMENTS 3
+#define PC_T3D_PALM_RING 0.14     /* palm segments: this much wider at the foot, narrower at the top */
+#define PC_T3D_PALM_SWELL 0.45    /* palm: extra radius at the ground, fading up the trunk */
+#define PC_T3D_PALM_BOW 1.0       /* palm trunk bow, in radii */
+#define PC_T3D_BARK_BAND 0.15     /* half-width of the wrapped band, share of the card's s range */
+#define PC_T3D_FAR_SEGMENTS 6     /* the cheaper trunk beyond the solid range */
+#define PC_T3D_MAX_HQ_TEXTURES 128
+#define PC_T3D_CACHE 256
+#define PC_T3D_MAX_TRIS 64
+#define PC_T3D_MAX_TEXELS 256
+
+/* The lists the converter handles (a test supplies its own). */
+#ifndef PC_T3D_KINDS_FILE
+#define PC_T3D_KINDS_FILE "pc_tree3d_kinds.c_inc"
+#endif
+
+enum { PC_T3D_NONE, PC_T3D_TRUNK, PC_T3D_STUMP, PC_T3D_LOG, PC_T3D_CANOPY, PC_T3D_CANOPY_FX };
+/* species: the trunk's shape; broadleaf canopies also get their extra layer.
+ * EXTRA: fruit, coconuts and lights, only moved. */
+enum { PC_T3D_BROADLEAF, PC_T3D_CEDAR, PC_T3D_PALM, PC_T3D_EXTRA };
+
+#define PC_T3D_KEY(index, leaf, trunk) extern Gfx leaf[]; extern Gfx trunk[];
+#define PC_T3D_ENTRY(name, kind, key, species) extern Gfx name[];
+#include PC_T3D_KINDS_FILE
+#undef PC_T3D_KEY
+#undef PC_T3D_ENTRY
+
+typedef struct {
+    const Gfx* dl;
+    int kind;
+    int key; /* canopies: the tree type they are centred by */
+    int species;
+} pc_t3d_kind_c;
+
+static const pc_t3d_kind_c pc_t3d_kinds[] = {
+#define PC_T3D_KEY(index, leaf, trunk)
+#define PC_T3D_ENTRY(name, kind, key, species) { name, kind, key, species },
+#include PC_T3D_KINDS_FILE
+#undef PC_T3D_KEY
+#undef PC_T3D_ENTRY
+};
+
+typedef struct {
+    Gfx* leaf;
+    Gfx* trunk;
+} pc_t3d_key_c;
+
+static const pc_t3d_key_c pc_t3d_keys[] = {
+#define PC_T3D_KEY(index, leaf, trunk) { leaf, trunk },
+#define PC_T3D_ENTRY(name, kind, key, species)
+#include PC_T3D_KINDS_FILE
+#undef PC_T3D_KEY
+#undef PC_T3D_ENTRY
+};
+
+#define PC_T3D_NKEYS ((int)(sizeof(pc_t3d_keys) / sizeof(pc_t3d_keys[0])))
+static double pc_t3d_key_offset[PC_T3D_NKEYS][3];
+static s8 pc_t3d_key_state[PC_T3D_NKEYS]; /* 0 not measured, 1 measured, -1 cannot be */
+
+typedef struct {
+    Gfx* card;
+    Gfx* solid; /* the VR list; the card itself when it is not a tree part or cannot be read */
+    Gfx* far;   /* beyond the solid range: the card (trunks), the canopy only centred */
+    int kind;
+} pc_t3d_entry_c;
+
+static pc_t3d_entry_c pc_t3d_cache[PC_T3D_CACHE];
+static int pc_t3d_cache_count;
+static int pc_t3d_logged;
+
+/* The texture the card shows. */
+typedef struct {
+    const u8* data;
+    int fmt, siz, w, h;
+    int wrap_s, wrap_t; /* GX_CLAMP 0, GX_REPEAT 1, GX_MIRROR 2 */
+} pc_t3d_tex_c;
+
+/* The trunk: rings along its axis. */
+typedef struct {
+    double base[3];      /* axis point at the base (the ground end) */
+    double up[3];        /* unit axis, base to top */
+    double w[3], n[3];   /* unit cross-section axes */
+    int segs;            /* sides */
+    int rings;
+    double ring_h[PC_T3D_MAX_RINGS], ring_r[PC_T3D_MAX_RINGS], ring_t[PC_T3D_MAX_RINGS];
+    double ring_root[PC_T3D_MAX_RINGS]; /* extra radius share at the roots (every other side) */
+    double ring_off[PC_T3D_MAX_RINGS];  /* the axis moved along w (the palm's bow) */
+    double s_a, s_b;     /* wrapped band of texture columns */
+    int cap_top;         /* close the top end (all but the far trunk) */
+    int cap_base;        /* close the base end too (the falling piece) */
+    u8 alpha;
+} pc_t3d_trunk_c;
+
+/* Resolve an address like emu64's seg2k0: runtime macros tag real pointers
+ * in bit 0 (or use the odd-pointer token table), static lists hold raw
+ * pointers; anything that needs the segment table is left alone. */
+extern unsigned int pc_image_base;
+extern unsigned int pc_image_end;
+
+static const void* pc_t3d_ptr(u32 addr) {
+    uintptr_t odd = pc_gbi_unpack_runtime_ptr(addr);
+
+    if (addr == 0) {
+        return NULL;
+    }
+    if (odd != 0) {
+        return (const void*)odd;
+    }
+    if ((addr & 1) != 0) {
+        return (const void*)(uintptr_t)(addr & ~1u);
+    }
+    if ((addr >> 28) != 0 || addr < 0x03000000 || (addr >= pc_image_base && addr < pc_image_end)) {
+        return (const void*)(uintptr_t)addr;
+    }
+    return NULL; /* segmented */
+}
+
+static int pc_t3d_vtx_ptr(const Gfx* g, const Vtx** out, int* n) {
+    *n = (int)((g->words.w0 >> 12) & 0xFF);
+    *out = (const Vtx*)pc_t3d_ptr(g->words.w1);
+    return *out != NULL && *n > 0 && *n <= 64;
+}
+
+static int pc_t3d_vtx_base(const Gfx* g) {
+    int n = (int)((g->words.w0 >> 12) & 0xFF);
+
+    return (int)((g->words.w0 >> 1) & 0x7F) - n;
+}
+
+static int pc_t3d_is_tri(u8 op) {
+    return op == G_TRIN || op == G_TRIN_INDEPEND || op == G_TRI1 || op == G_TRI2 || op == G_QUAD;
+}
+
+/* Decode the triangles of one command; returns the packets it spans. */
+static int pc_t3d_decode_tris(const Gfx* g, u8 (*tri)[3], int* count, int max) {
+    u8 op = (u8)(g->words.w0 >> 24);
+    int v[12];
+    int packets = 0;
+
+#define PC_T3D_ADD(a, b, c)                                                                                            \
+    do {                                                                                                               \
+        if (*count < max) {                                                                                            \
+            tri[*count][0] = (u8)(a); tri[*count][1] = (u8)(b); tri[*count][2] = (u8)(c);                             \
+        }                                                                                                              \
+        (*count)++;                                                                                                    \
+    } while (0)
+
+    if (op == G_TRI1) {
+        PC_T3D_ADD(((g->words.w0 >> 16) & 0xFF) / 2, ((g->words.w0 >> 8) & 0xFF) / 2, (g->words.w0 & 0xFF) / 2);
+        return 1;
+    }
+    if (op == G_TRI2 || op == G_QUAD) {
+        PC_T3D_ADD(((g->words.w0 >> 16) & 0xFF) / 2, ((g->words.w0 >> 8) & 0xFF) / 2, (g->words.w0 & 0xFF) / 2);
+        PC_T3D_ADD(((g->words.w1 >> 16) & 0xFF) / 2, ((g->words.w1 >> 8) & 0xFF) / 2, (g->words.w1 & 0xFF) / 2);
+        return 1;
+    }
+    {
+        /* G_TRIN: as emu64 reads it. 5-bit packets hold 3 faces first, then
+         * 4; 7-bit packets 2 first, then 3. */
+        int faces = (int)((g->words.w0 >> 17) & 0x7F) + 1;
+        int first = TRUE;
+
+        while (faces > 0 && packets < 64) {
+            const Gfx* p = &g[packets];
+            int per, i;
+
+            if ((p->words.w1 & POLY_BITMASK) == POLY_5b) {
+                v[0] = POLY_GET_V0_5b(p); v[1] = POLY_GET_V1_5b(p); v[2] = POLY_GET_V2_5b(p);
+                v[3] = POLY_GET_V3_5b(p); v[4] = POLY_GET_V4_5b(p); v[5] = POLY_GET_V5_5b(p);
+                v[6] = POLY_GET_V6_5b(p); v[7] = POLY_GET_V7_5b(p); v[8] = POLY_GET_V8_5b(p);
+                v[9] = POLY_GET_V9_5b(p); v[10] = POLY_GET_V10_5b(p); v[11] = POLY_GET_V11_5b(p);
+                per = first ? 3 : 4;
+            } else {
+                v[0] = POLY_GET_V0_7b(p); v[1] = POLY_GET_V1_7b(p); v[2] = POLY_GET_V2_7b(p);
+                v[3] = POLY_GET_V3_7b(p); v[4] = POLY_GET_V4_7b(p); v[5] = POLY_GET_V5_7b(p);
+                v[6] = POLY_GET_V6_7b(p); v[7] = POLY_GET_V7_7b(p); v[8] = POLY_GET_V8_7b(p);
+                per = first ? 2 : 3;
+            }
+            for (i = 0; i < per && faces > 0; i++, faces--) {
+                PC_T3D_ADD(v[i * 3], v[i * 3 + 1], v[i * 3 + 2]);
+            }
+            first = FALSE;
+            packets++;
+        }
+    }
+#undef PC_T3D_ADD
+    return packets;
+}
+
+/* Texture state from material commands (and display lists they call). */
+static void pc_t3d_scan_material(const Gfx* dl, pc_t3d_tex_c* tex, int depth) {
+    int i;
+
+    if (dl == NULL || depth > 2) {
+        return;
+    }
+    for (i = 0; i < 128; i++, dl++) {
+        u8 op = (u8)(dl->words.w0 >> 24);
+
+        if (op == G_ENDDL) {
+            return;
+        }
+        if (op == G_SETTIMG) {
+            tex->data = (const u8*)pc_t3d_ptr(dl->words.w1);
+            tex->fmt = (int)((dl->words.w0 >> 21) & 7);
+            tex->siz = (int)((dl->words.w0 >> 19) & 3);
+            tex->w = (int)(dl->words.w0 & 0x3FF) + 1;
+            tex->h = ((int)((dl->words.w0 >> 10) & 0xFF) + 1) * 4;
+        } else if (op == G_SETTILE_DOLPHIN) {
+            tex->wrap_s = (int)((dl->words.w0 >> 10) & 3);
+            tex->wrap_t = (int)((dl->words.w0 >> 8) & 3);
+        } else if (op == G_DL) {
+            pc_t3d_scan_material((const Gfx*)pc_t3d_ptr(dl->words.w1), tex, depth + 1);
+            if (((dl->words.w0 >> 16) & 0xFF) == G_DL_NOPUSH) {
+                return;
+            }
+        } else if (pc_t3d_is_tri(op) || op == G_VTX) {
+            return; /* geometry: the material ends */
+        }
+    }
+}
+
+static int pc_t3d_wrap(int x, int size, int mode) {
+    if (mode == 1) { /* repeat */
+        x %= size;
+        return x < 0 ? x + size : x;
+    }
+    if (mode == 2) { /* mirror */
+        int period = size * 2;
+
+        x %= period;
+        if (x < 0) x += period;
+        return x < size ? x : period - 1 - x;
+    }
+    return x < 0 ? 0 : x >= size ? size - 1 : x;
+}
+
+/* Whether texel (x, y) is drawn: colour-indexed textures keep index 0 for
+ * the cut-out. Textures that cannot be read count as opaque. */
+static int pc_t3d_opaque(const pc_t3d_tex_c* tex, int x, int y) {
+    int tiles_x, tile, idx;
+
+    if (tex->data == NULL || tex->w <= 0 || tex->h <= 0 || tex->fmt != G_IM_FMT_CI) {
+        return TRUE;
+    }
+    x = pc_t3d_wrap(x, tex->w, tex->wrap_s);
+    y = pc_t3d_wrap(y, tex->h, tex->wrap_t);
+    tiles_x = (tex->w + 7) / 8;
+    if (tex->siz == G_IM_SIZ_4b) {
+        tile = (y / 8) * tiles_x + (x / 8);
+        idx = tex->data[tile * 32 + (y % 8) * 4 + (x % 8) / 2];
+        idx = (x & 1) ? (idx & 0xF) : (idx >> 4);
+    } else if (tex->siz == G_IM_SIZ_8b) {
+        tile = (y / 4) * tiles_x + (x / 8);
+        idx = tex->data[tile * 32 + (y % 4) * 8 + (x % 8)];
+    } else {
+        return TRUE;
+    }
+    return idx != 0;
+}
+
+static int pc_t3d_solve3(double m[3][3], const double r[3], double out[3]) {
+    double det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) +
+                 m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    int c;
+
+    if (fabs(det) < 1e-9) {
+        return FALSE;
+    }
+    for (c = 0; c < 3; c++) {
+        double t[3][3];
+        int i, j;
+
+        for (i = 0; i < 3; i++) {
+            for (j = 0; j < 3; j++) {
+                t[i][j] = (j == c) ? r[i] : m[i][j];
+            }
+        }
+        out[c] = (t[0][0] * (t[1][1] * t[2][2] - t[1][2] * t[2][1]) - t[0][1] * (t[1][0] * t[2][2] - t[1][2] * t[2][0]) +
+                  t[0][2] * (t[1][0] * t[2][1] - t[1][1] * t[2][0])) /
+                 det;
+    }
+    return TRUE;
+}
+
+static void pc_t3d_cross(const double a[3], const double b[3], double out[3]) {
+    out[0] = a[1] * b[2] - a[2] * b[1];
+    out[1] = a[2] * b[0] - a[0] * b[2];
+    out[2] = a[0] * b[1] - a[1] * b[0];
+}
+
+static double pc_t3d_norm(double v[3]) {
+    double l = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+
+    if (l > 1e-12) {
+        v[0] /= l; v[1] /= l; v[2] /= l;
+    }
+    return l;
+}
+
+/* Fit position = o + ps*s + pt*t over the vertices in use[]. */
+static int pc_t3d_fit_plane(const Vtx* v, const int* idx, const int* use, int n, double o[3], double ps[3],
+                            double pt[3]) {
+    double m[3][3] = { { 0 } }, r[3][3] = { { 0 } }, sol[3];
+    int i, j, k, a;
+
+    for (i = 0; i < n; i++) {
+        const Vtx* p = &v[idx[i]];
+        double row[3];
+
+        if (!use[i]) continue;
+        row[0] = p->v.tc[0]; row[1] = p->v.tc[1]; row[2] = 1.0;
+        for (j = 0; j < 3; j++) {
+            for (k = 0; k < 3; k++) m[j][k] += row[j] * row[k];
+            for (a = 0; a < 3; a++) r[a][j] += row[j] * p->v.ob[a];
+        }
+    }
+    for (a = 0; a < 3; a++) {
+        if (!pc_t3d_solve3(m, r[a], sol)) return FALSE;
+        ps[a] = sol[0]; pt[a] = sol[1]; o[a] = sol[2];
+    }
+    return TRUE;
+}
+
+/* Shape a trunk from the card's vertices idx[] (of v[]). */
+static int pc_t3d_make_trunk(const Vtx* v, const int* idx, int nidx, int kind, int species, int far,
+                             const pc_t3d_tex_c* tex, pc_t3d_trunk_c* tr) {
+    int use[64], inliers = nidx, i, k;
+    double lo[3], hi[3], size = 0, o[3], ps[3], pt[3];
+    double s0 = 1e30, s1 = -1e30, t0 = 1e30, t1 = -1e30;
+    double p_top[3], p_base[3], t_top, t_base, len, width, r0, min_y = 1e30;
+    double bark_t0, bark_t1;
+
+    if (nidx < 3) return FALSE;
+    for (k = 0; k < 3; k++) { lo[k] = 1e30; hi[k] = -1e30; }
+    for (i = 0; i < nidx; i++) {
+        use[i] = TRUE;
+        for (k = 0; k < 3; k++) {
+            if (v[idx[i]].v.ob[k] < lo[k]) lo[k] = v[idx[i]].v.ob[k];
+            if (v[idx[i]].v.ob[k] > hi[k]) hi[k] = v[idx[i]].v.ob[k];
+        }
+        if (v[idx[i]].v.ob[1] < min_y) min_y = v[idx[i]].v.ob[1];
+    }
+    for (k = 0; k < 3; k++) if (hi[k] - lo[k] > size) size = hi[k] - lo[k];
+    if (size < 8.0) return FALSE;
+
+    /* the card's plane; drop the worst vertex while one leaves it */
+    for (;;) {
+        double worst = 0;
+        int wi = -1;
+
+        if (!pc_t3d_fit_plane(v, idx, use, nidx, o, ps, pt)) return FALSE;
+        for (i = 0; i < nidx; i++) {
+            const Vtx* p = &v[idx[i]];
+            double d = 0;
+
+            if (!use[i]) continue;
+            for (k = 0; k < 3; k++) {
+                double e = o[k] + ps[k] * p->v.tc[0] + pt[k] * p->v.tc[1] - p->v.ob[k];
+
+                d += e * e;
+            }
+            d = sqrt(d);
+            if (d > worst) { worst = d; wi = i; }
+        }
+        if (worst <= 0.12 * size) break;
+        if (inliers <= 4) return FALSE;
+        use[wi] = FALSE;
+        inliers--;
+    }
+    for (i = 0; i < nidx; i++) {
+        if (!use[i]) continue;
+        if (v[idx[i]].v.tc[0] < s0) s0 = v[idx[i]].v.tc[0];
+        if (v[idx[i]].v.tc[0] > s1) s1 = v[idx[i]].v.tc[0];
+        if (v[idx[i]].v.tc[1] < t0) t0 = v[idx[i]].v.tc[1];
+        if (v[idx[i]].v.tc[1] > t1) t1 = v[idx[i]].v.tc[1];
+    }
+    if (s1 - s0 < 32 || t1 - t0 < 32) return FALSE;
+
+    /* the trunk line: the middle of the card, from one t end to the other */
+    {
+        double sc = (s0 + s1) * 0.5, wv[3];
+
+        for (k = 0; k < 3; k++) {
+            p_top[k] = o[k] + ps[k] * sc + pt[k] * t0;
+            p_base[k] = o[k] + ps[k] * sc + pt[k] * t1;
+            wv[k] = ps[k];
+        }
+        t_top = t0;
+        t_base = t1;
+        /* standing pieces: the base is the end nearer the ground (y) */
+        if (kind != PC_T3D_LOG && p_top[1] < p_base[1]) {
+            double tmp[3];
+
+            memcpy(tmp, p_top, sizeof(tmp));
+            memcpy(p_top, p_base, sizeof(tmp));
+            memcpy(p_base, tmp, sizeof(tmp));
+            t_top = t1;
+            t_base = t0;
+        }
+        for (k = 0; k < 3; k++) tr->up[k] = p_top[k] - p_base[k];
+        len = pc_t3d_norm(tr->up);
+        if (len < 8.0) return FALSE;
+        /* stand it straight: the card leans toward the old overhead camera.
+         * The axis snaps to the model axis it runs along (up for standing
+         * pieces), through the point where the card's trunk meets the
+         * ground, so a stump stands where its trunk stood. */
+        {
+            int ax = 0;
+            double along;
+
+            for (k = 1; k < 3; k++) {
+                if (fabs(tr->up[k]) > fabs(tr->up[ax])) ax = k;
+            }
+            along = tr->up[ax] < 0 ? -1.0 : 1.0;
+            len *= fabs(tr->up[ax]);
+            for (k = 0; k < 3; k++) tr->up[k] = k == ax ? along : 0.0;
+            for (k = 0; k < 3; k++) p_top[k] = p_base[k] + tr->up[k] * len;
+        }
+        width = pc_t3d_norm(wv) * (s1 - s0);
+        /* cross-section axes: across the card, and out of it */
+        {
+            double d = wv[0] * tr->up[0] + wv[1] * tr->up[1] + wv[2] * tr->up[2];
+
+            for (k = 0; k < 3; k++) tr->w[k] = wv[k] - tr->up[k] * d;
+            if (pc_t3d_norm(tr->w) < 1e-9) return FALSE;
+            pc_t3d_cross(tr->up, tr->w, tr->n);
+        }
+        /* the wrapped bark: a band of the sprite's middle columns */
+        tr->s_a = sc - (s1 - s0) * PC_T3D_BARK_BAND;
+        tr->s_b = sc + (s1 - s0) * PC_T3D_BARK_BAND;
+    }
+    r0 = width * PC_T3D_RADIUS;
+
+    /* standing pieces reach down to the card's lowest point (the ground) */
+    if (kind != PC_T3D_LOG && tr->up[1] > 0.3) {
+        double drop = (p_base[1] - min_y) / tr->up[1];
+
+        if (drop > 0) {
+            if (drop > 0.15 * len) drop = 0.15 * len;
+            for (k = 0; k < 3; k++) p_base[k] -= tr->up[k] * drop;
+            len += drop;
+        }
+    }
+    memcpy(tr->base, p_base, sizeof(tr->base));
+
+    /* bark rows: the longest run of rows where the band is solid */
+    bark_t0 = t0;
+    bark_t1 = t1;
+    if (tex->data != NULL) {
+        int ty0 = (int)floor(t0 / 32.0), ty1 = (int)ceil(t1 / 32.0);
+        int tx0 = (int)floor(tr->s_a / 32.0), tx1 = (int)ceil(tr->s_b / 32.0);
+        int run = 0, best = 0, best_end = -1, y, x;
+
+        if (ty1 - ty0 <= PC_T3D_MAX_TEXELS && tx1 > tx0) {
+            for (y = ty0; y < ty1; y++) {
+                int solid = 0;
+
+                for (x = tx0; x < tx1; x++) solid += pc_t3d_opaque(tex, x, y);
+                if (solid * 4 >= (tx1 - tx0) * 3) {
+                    run++;
+                    if (run > best) { best = run; best_end = y; }
+                } else {
+                    run = 0;
+                }
+            }
+            if (best >= 2) {
+                bark_t0 = (best_end - best + 1) * 32.0;
+                bark_t1 = (best_end + 1) * 32.0;
+            }
+        }
+    }
+
+    /* rings */
+    tr->cap_base = kind == PC_T3D_LOG;
+    tr->cap_top = TRUE;
+    tr->rings = 0;
+    memset(tr->ring_root, 0, sizeof(tr->ring_root));
+    memset(tr->ring_off, 0, sizeof(tr->ring_off));
+    if (far) {
+        /* the cheaper trunk: 6 sides, the near trunk's foot (without its
+         * roots) and top; a palm keeps its swollen foot and its bow */
+        int palm = species == PC_T3D_PALM;
+        double taper = species == PC_T3D_CEDAR ? PC_T3D_TAPER_CEDAR : PC_T3D_TAPER_BROADLEAF;
+
+        tr->segs = PC_T3D_FAR_SEGMENTS;
+        tr->cap_top = kind == PC_T3D_STUMP; /* a stump's cut shows */
+        tr->ring_h[0] = 0;
+        tr->ring_r[0] = palm ? r0 * (1.0 + PC_T3D_PALM_SWELL) : r0 * (1.0 + PC_T3D_FLARE);
+        tr->rings = 1;
+        if (palm && kind == PC_T3D_TRUNK) {
+            tr->ring_h[1] = len * 0.5;
+            tr->ring_r[1] = r0;
+            tr->ring_off[1] = PC_T3D_PALM_BOW * r0;
+            tr->rings = 2;
+        }
+        tr->ring_h[tr->rings] = len;
+        tr->ring_r[tr->rings] = kind == PC_T3D_TRUNK ? (palm ? r0 * (1.0 - PC_T3D_PALM_RING) : r0 * taper) : r0;
+        tr->rings++;
+    } else if (species == PC_T3D_PALM) {
+        /* stacked segments, each wider at its foot, swollen near the ground
+         * (by height, so a stump matches its trunk) */
+        int nseg = (int)floor(len / (PC_T3D_PALM_SEGMENT * r0) + 0.5);
+
+        tr->segs = PC_T3D_PALM_SEGMENTS;
+        if (nseg < 1) nseg = 1;
+        if (nseg > PC_T3D_PALM_MAX_SEGMENTS) nseg = PC_T3D_PALM_MAX_SEGMENTS;
+        for (i = 0; i < nseg; i++) {
+            double h0 = len * i / nseg, h1 = len * (i + 1) / nseg;
+            double sw = kind == PC_T3D_LOG ? 1.0 : 1.0 + PC_T3D_PALM_SWELL * exp(-h0 / (2.0 * r0));
+
+            tr->ring_h[tr->rings] = h0;
+            tr->ring_r[tr->rings] = r0 * sw * (1.0 + PC_T3D_PALM_RING);
+            tr->rings++;
+            tr->ring_h[tr->rings] = h0 + (h1 - h0) * 0.8;
+            tr->ring_r[tr->rings] = r0 * sw * (1.0 - PC_T3D_PALM_RING);
+            tr->rings++;
+        }
+        tr->ring_h[tr->rings] = len;
+        tr->ring_r[tr->rings] = tr->ring_r[tr->rings - 1];
+        tr->rings++;
+        if (kind == PC_T3D_TRUNK) {
+            /* bowed, its foot and top on the axis (the canopy stays over it) */
+            for (i = 0; i < tr->rings; i++) {
+                tr->ring_off[i] = PC_T3D_PALM_BOW * r0 * sin(3.14159265358979 * tr->ring_h[i] / len);
+            }
+        }
+    } else {
+        double taper = species == PC_T3D_CEDAR ? PC_T3D_TAPER_CEDAR : PC_T3D_TAPER_BROADLEAF;
+
+        tr->segs = PC_T3D_SEGMENTS;
+        if (kind == PC_T3D_LOG) {
+            tr->rings = 2;
+            tr->ring_h[0] = 0;
+            tr->ring_h[1] = len;
+            tr->ring_r[0] = r0;
+            tr->ring_r[1] = r0 * taper;
+        } else {
+            /* flared and spread into roots at the ground */
+            double hf = PC_T3D_FLARE_HEIGHT * r0;
+            static const double steps[3] = { 0.0, 0.35, 1.0 };
+
+            if (hf > 0.8 * len) hf = 0.8 * len;
+            for (i = 0; i < 3; i++) {
+                double f = 1.0 - steps[i];
+
+                tr->ring_h[tr->rings] = hf * steps[i];
+                tr->ring_r[tr->rings] = r0 * (1.0 + PC_T3D_FLARE * f * f);
+                tr->ring_root[tr->rings] = PC_T3D_ROOT * f * f;
+                tr->rings++;
+            }
+            tr->ring_h[tr->rings] = len;
+            tr->ring_r[tr->rings] = kind == PC_T3D_TRUNK ? r0 * taper : r0;
+            tr->rings++;
+        }
+    }
+    /* texture rows down the trunk: the card's own rows, within the bark */
+    for (i = 0; i < tr->rings; i++) {
+        double f = tr->ring_h[i] / len; /* 0 at the base, 1 at the top */
+        double tc = t_base + (t_top - t_base) * f;
+        double g = (tc - t0) / (t1 - t0);
+
+        if (g < 0) g = 0;
+        if (g > 1) g = 1;
+        tr->ring_t[i] = bark_t0 + (bark_t1 - bark_t0) * g;
+    }
+    tr->alpha = v[idx[0]].v.cn[3];
+    return TRUE;
+}
+
+static s16 pc_t3d_s16(double x) {
+    return (s16)(x > 32767.0 ? 32767 : x < -32768.0 ? -32768 : (int)floor(x + 0.5));
+}
+
+static void pc_t3d_put(Vtx* out, const double pos[3], double s, double t, const double nrm[3], u8 alpha) {
+    int k;
+
+    memset(out, 0, sizeof(*out));
+    for (k = 0; k < 3; k++) {
+        out->v.ob[k] = pc_t3d_s16(pos[k]);
+        out->v.cn[k] = (u8)(s8)(int)floor(nrm[k] * 120.0 + 0.5);
+    }
+    out->v.tc[0] = pc_t3d_s16(s);
+    out->v.tc[1] = pc_t3d_s16(t);
+    out->v.cn[3] = alpha;
+}
+
+/* Point j of ring k: position, outward normal, wrapped texture column. */
+static void pc_t3d_ring_point(const pc_t3d_trunk_c* tr, int k, int j, double pos[3], double nrm[3], double* s) {
+    double u = (double)j / tr->segs;
+    double ph = 2.0 * 3.14159265358979 * u;
+    double c = cos(ph), sn = sin(ph);
+    double slope = 0;
+    /* roots on the odd sides: off the card's own direction */
+    double r = tr->ring_r[k] * (1.0 + ((j & 1) ? tr->ring_root[k] : 0.0));
+    int a;
+
+    if (k + 1 < tr->rings && tr->ring_h[k + 1] > tr->ring_h[k]) {
+        slope = (tr->ring_r[k] - tr->ring_r[k + 1]) / (tr->ring_h[k + 1] - tr->ring_h[k]);
+    }
+    for (a = 0; a < 3; a++) {
+        double radial = tr->w[a] * c + tr->n[a] * sn;
+
+        pos[a] = tr->base[a] + tr->up[a] * tr->ring_h[k] + tr->w[a] * tr->ring_off[k] + radial * r;
+        nrm[a] = radial + tr->up[a] * slope;
+    }
+    pc_t3d_norm(nrm);
+    /* once around and back: s_a at 0, s_b halfway */
+    *s = tr->s_a + (tr->s_b - tr->s_a) * (1.0 - fabs(2.0 * u - 1.0));
+}
+
+/* Wind triangle t of vtx[] so its front faces along its vertices' normals
+ * (out of the trunk). */
+static void pc_t3d_orient(const Vtx* vtx, u8 t[3]) {
+    double p[3][3], e1[3], e2[3], cr[3], nrm[3] = { 0, 0, 0 };
+    int j, k;
+
+    for (j = 0; j < 3; j++) {
+        for (k = 0; k < 3; k++) {
+            p[j][k] = vtx[t[j]].v.ob[k];
+            nrm[k] += (s8)vtx[t[j]].v.cn[k];
+        }
+    }
+    for (k = 0; k < 3; k++) {
+        e1[k] = p[1][k] - p[0][k];
+        e2[k] = p[2][k] - p[0][k];
+    }
+    pc_t3d_cross(e1, e2, cr);
+    if (cr[0] * nrm[0] + cr[1] * nrm[1] + cr[2] * nrm[2] < 0) {
+        u8 tmp = t[1];
+
+        t[1] = t[2];
+        t[2] = tmp;
+    }
+}
+
+/* Commands one packed triangle list of n triangles takes: emu64 draws all
+ * of it as one command, so each band of a trunk costs one. */
+static int pc_t3d_trin_packets(int n) {
+    return n <= 3 ? 1 : 1 + (n - 3 + 3) / 4;
+}
+
+/* Emit n triangles (indices below 32) as one 5-bit packed list
+ * (G_TRIN_INDEPEND): 3 faces in the first packet, 4 in each after, in the
+ * layout of POLY_GET_V*_5b. */
+static void pc_t3d_emit_trin(Gfx** gp, const u8 (*t)[3], int n) {
+    int i = 0, first = TRUE;
+
+    if (n <= 0) return;
+    while (i < n) {
+        u32 v[12];
+        int k, faces = first ? 3 : 4;
+        Gfx* g = (*gp)++;
+
+        for (k = 0; k < 12; k++) v[k] = 0;
+        for (k = 0; k < faces && i + k < n; k++) {
+            v[k * 3 + 0] = t[i + k][0] & 0x1F;
+            v[k * 3 + 1] = t[i + k][1] & 0x1F;
+            v[k * 3 + 2] = t[i + k][2] & 0x1F;
+        }
+        g->words.w1 = (v[0] << 4) | (v[1] << 9) | (v[2] << 14) | (v[3] << 19) | (v[4] << 24) | ((v[5] & 7) << 29) |
+                      POLY_5b;
+        if (first) {
+            g->words.w0 = ((u32)G_TRIN_INDEPEND << 24) | ((u32)(n - 1) << 17) | (v[6] << 2) | (v[7] << 7) |
+                          (v[8] << 12) | ((v[5] >> 3) & 3);
+        } else {
+            g->words.w0 = (v[6] << 2) | (v[7] << 7) | (v[8] << 12) | (v[9] << 17) | (v[10] << 22) | (v[11] << 27) |
+                          ((v[5] >> 3) & 3);
+        }
+        i += faces;
+        first = FALSE;
+    }
+}
+
+/* Commands and vertices of a trunk: per band a load and one packed list of
+ * its 2 * segs triangles, then one load and one list for the caps. */
+static int pc_t3d_trunk_gfx(const pc_t3d_trunk_c* tr) {
+    int caps = (tr->cap_top ? 1 : 0) + (tr->cap_base ? 1 : 0);
+
+    return (tr->rings - 1) * (1 + pc_t3d_trin_packets(2 * tr->segs)) +
+           (caps ? 1 + pc_t3d_trin_packets(caps * tr->segs) : 0);
+}
+
+static int pc_t3d_trunk_vtx(const pc_t3d_trunk_c* tr) {
+    return (tr->rings - 1) * (tr->segs + 1) * 2 + ((tr->cap_top || tr->cap_base) ? (tr->segs + 2) * 2 : 0);
+}
+
+/* Emit the trunk: its bands, then the top cap (and the base cap). */
+static void pc_t3d_emit_trunk(const pc_t3d_trunk_c* tr, Gfx** gp, Vtx** vp) {
+    int k, j, c;
+
+    for (k = 0; k + 1 < tr->rings; k++) {
+        Vtx* band = *vp;
+
+        for (j = 0; j <= tr->segs; j++) {
+            double pos[3], nrm[3], s;
+
+            pc_t3d_ring_point(tr, k, j, pos, nrm, &s);
+            pc_t3d_put(&band[j * 2 + 0], pos, s, tr->ring_t[k], nrm, tr->alpha);
+            pc_t3d_ring_point(tr, k + 1, j, pos, nrm, &s);
+            pc_t3d_put(&band[j * 2 + 1], pos, s, tr->ring_t[k + 1], nrm, tr->alpha);
+        }
+        *vp += (tr->segs + 1) * 2;
+        gSPVertex((*gp)++, band, (tr->segs + 1) * 2, 0);
+        {
+            u8 t[2 * PC_T3D_SEGMENTS][3];
+            int n = 0;
+
+            for (j = 0; j < tr->segs; j++) {
+                int a = j * 2;
+
+                t[n][0] = (u8)a; t[n][1] = (u8)(a + 1); t[n][2] = (u8)(a + 2);
+                pc_t3d_orient(band, t[n++]);
+                t[n][0] = (u8)(a + 2); t[n][1] = (u8)(a + 1); t[n][2] = (u8)(a + 3);
+                pc_t3d_orient(band, t[n++]);
+            }
+            pc_t3d_emit_trin(gp, (const u8(*)[3])t, n);
+        }
+    }
+    if (tr->cap_top || tr->cap_base) {
+        /* caps: centre then ring; the top first, then the base */
+        Vtx* cap = *vp;
+
+        for (c = 0; c < 2; c++) {
+            int ring = c == 0 ? tr->rings - 1 : 0;
+            int base = c * (tr->segs + 2);
+            double out[3], pos[3], nrm[3], s, mid = (tr->s_a + tr->s_b) * 0.5;
+            int a;
+
+            for (a = 0; a < 3; a++) {
+                out[a] = c == 0 ? tr->up[a] : -tr->up[a];
+                pos[a] = tr->base[a] + tr->up[a] * tr->ring_h[ring] + tr->w[a] * tr->ring_off[ring];
+            }
+            pc_t3d_put(&cap[base], pos, mid, tr->ring_t[ring], out, tr->alpha);
+            for (j = 0; j <= tr->segs; j++) {
+                pc_t3d_ring_point(tr, ring, j, pos, nrm, &s);
+                pc_t3d_put(&cap[base + 1 + j], pos, s, tr->ring_t[ring], out, tr->alpha);
+            }
+        }
+        *vp += (tr->segs + 2) * 2;
+        gSPVertex((*gp)++, cap, (tr->segs + 2) * 2, 0);
+        {
+            u8 t[2 * PC_T3D_SEGMENTS][3];
+            int n = 0;
+
+            for (c = 0; c < 2; c++) {
+                int base = c * (tr->segs + 2);
+
+                if (!(c == 0 ? tr->cap_top : tr->cap_base)) continue;
+                for (j = 0; j < tr->segs; j++) {
+                    t[n][0] = (u8)base; t[n][1] = (u8)(base + 1 + j); t[n][2] = (u8)(base + 2 + j);
+                    pc_t3d_orient(cap, t[n++]);
+                }
+            }
+            pc_t3d_emit_trin(gp, (const u8(*)[3])t, n);
+        }
+    }
+}
+
+/* Read a trunk card list and shape its trunk; *ncopy_out: the commands
+ * that are kept (everything but the card's geometry). */
+static int pc_t3d_parse(Gfx* card, Gfx* mat, int kind, int species, int far, pc_t3d_trunk_c* tr_out,
+                        int* ncopy_out) {
+    pc_t3d_tex_c tex;
+    const Gfx* g;
+    const Gfx* vtx_cmd = NULL;
+    const Vtx* v = NULL;
+    int nv = 0, base = 0, cmds, ncopy = 0, i, k, idx[64], nidx = 0, have_tris = FALSE;
+    u8 tri[PC_T3D_MAX_TRIS + 64][3];
+    int ntri = 0;
+
+    memset(&tex, 0, sizeof(tex));
+    pc_t3d_scan_material(mat, &tex, 0);
+
+    /* pass 1: the card's one vertex load and its triangles; the material */
+    for (g = card, cmds = 0; cmds < 1024; cmds++) {
+        u8 op = (u8)(g->words.w0 >> 24);
+
+        if (op == G_ENDDL) break;
+        if (op == G_DL && ((g->words.w0 >> 16) & 0xFF) == G_DL_NOPUSH) return FALSE; /* continues elsewhere */
+        if (op == G_VTX) {
+            if (vtx_cmd != NULL) return FALSE; /* not one card */
+            vtx_cmd = g;
+            if (!pc_t3d_vtx_ptr(g, &v, &nv)) return FALSE;
+            base = pc_t3d_vtx_base(g);
+            g++;
+            continue;
+        }
+        if (pc_t3d_is_tri(op)) {
+            if (vtx_cmd == NULL) return FALSE;
+            g += pc_t3d_decode_tris(g, tri, &ntri, PC_T3D_MAX_TRIS + 64);
+            have_tris = TRUE;
+            continue;
+        }
+        if (op == G_SETTIMG || op == G_SETTILE_DOLPHIN || op == G_DL) {
+            Gfx one[2];
+
+            one[0] = *g;
+            gSPEndDisplayList(&one[1]);
+            pc_t3d_scan_material(one, &tex, 0);
+        }
+        ncopy++;
+        g++;
+    }
+    if (cmds >= 1024 || !have_tris || ntri > PC_T3D_MAX_TRIS) return FALSE;
+    for (i = 0; i < ntri; i++) {
+        for (k = 0; k < 3; k++) {
+            int s = tri[i][k] - base, j;
+
+            if (s < 0 || s >= nv) return FALSE;
+            for (j = 0; j < nidx; j++) if (idx[j] == s) break;
+            if (j == nidx && nidx < 64) idx[nidx++] = s;
+        }
+    }
+    *ncopy_out = ncopy;
+    return pc_t3d_make_trunk(v, idx, nidx, kind, species, far, &tex, tr_out);
+}
+
+/* Convert one trunk card list: its material commands are kept, its card
+ * triangles replaced by the trunk. */
+static Gfx* pc_t3d_build(Gfx* card, Gfx* mat, int kind, int species, int far) {
+    pc_t3d_trunk_c tr;
+    const Gfx* g;
+    int ncopy, gfx_count, vtx_count;
+    u8 tri[PC_T3D_MAX_TRIS + 64][3];
+    Gfx* out;
+    Gfx* gp;
+    Vtx* vp;
+
+    if (!pc_t3d_parse(card, mat, kind, species, far, &tr, &ncopy)) return NULL;
+
+    /* pass 2: the material, then the trunk where the card was */
+    gfx_count = ncopy + pc_t3d_trunk_gfx(&tr) + 1;
+    vtx_count = pc_t3d_trunk_vtx(&tr);
+    out = (Gfx*)malloc(sizeof(Gfx) * gfx_count + sizeof(Vtx) * vtx_count + 16);
+    if (out == NULL) return NULL;
+    gp = out;
+    vp = (Vtx*)(((uintptr_t)(out + gfx_count) + 15) & ~(uintptr_t)15);
+    {
+        int emitted = FALSE;
+
+        for (g = card;;) {
+            u8 op = (u8)(g->words.w0 >> 24);
+
+            if (op == G_ENDDL) break;
+            if (op == G_VTX) {
+                g++;
+                continue;
+            }
+            if (pc_t3d_is_tri(op)) {
+                int n = 0;
+
+                if (!emitted) {
+                    pc_t3d_emit_trunk(&tr, &gp, &vp);
+                    emitted = TRUE;
+                }
+                g += pc_t3d_decode_tris(g, tri, &n, PC_T3D_MAX_TRIS + 64);
+                continue;
+            }
+            *gp++ = *g++;
+        }
+    }
+    gSPEndDisplayList(gp++);
+    if (gp - out > gfx_count) {
+        printf("[VRTree] trunk %p: buffer overrun (%d of %d commands)\n", (void*)card, (int)(gp - out), gfx_count);
+    }
+    return out;
+}
+
+/* The offset that centres tree type key's canopy over its trunk, in the
+ * standing frame (y up): the trunk's base minus the canopy's middle. */
+static int pc_t3d_canopy_offset(int key, double out[3]) {
+    if (key < 0 || key >= PC_T3D_NKEYS) return FALSE;
+    if (pc_t3d_key_state[key] == 0) {
+        pc_t3d_trunk_c tr;
+        int ncopy, cmds, k;
+        double lo[3] = { 1e30, 1e30, 1e30 }, hi[3] = { -1e30, -1e30, -1e30 };
+        const Gfx* g;
+
+        pc_t3d_key_state[key] = -1;
+        if (!pc_t3d_parse(pc_t3d_keys[key].trunk, NULL, PC_T3D_TRUNK, PC_T3D_BROADLEAF, FALSE, &tr, &ncopy)) return FALSE;
+        for (g = pc_t3d_keys[key].leaf, cmds = 0; cmds < 1024; cmds++, g++) {
+            u8 op = (u8)(g->words.w0 >> 24);
+
+            if (op == G_ENDDL || (op == G_DL && ((g->words.w0 >> 16) & 0xFF) == G_DL_NOPUSH)) break;
+            if (op == G_VTX) {
+                const Vtx* v;
+                int n, i;
+
+                if (!pc_t3d_vtx_ptr(g, &v, &n)) return FALSE;
+                for (i = 0; i < n; i++) {
+                    for (k = 0; k < 3; k++) {
+                        if (v[i].v.ob[k] < lo[k]) lo[k] = v[i].v.ob[k];
+                        if (v[i].v.ob[k] > hi[k]) hi[k] = v[i].v.ob[k];
+                    }
+                }
+            }
+        }
+        if (hi[0] < lo[0]) return FALSE;
+        pc_t3d_key_offset[key][0] = tr.base[0] - (lo[0] + hi[0]) * 0.5;
+        pc_t3d_key_offset[key][1] = 0;
+        pc_t3d_key_offset[key][2] = tr.base[2] - (lo[2] + hi[2]) * 0.5;
+        pc_t3d_key_state[key] = 1;
+    }
+    if (pc_t3d_key_state[key] < 0) return FALSE;
+    memcpy(out, pc_t3d_key_offset[key], sizeof(double) * 3);
+    return TRUE;
+}
+
+/* A copy of a list with every vertex it loads moved by d. With layers 2 its
+ * geometry is drawn a second time turned a quarter turn about the up axis
+ * (y; x in the animations' frame) through the middle of the moved vertices. */
+/* Vertex v moved by d; layer 1 also a quarter turn, (a, b) -> (-b, a), about
+ * (mid0, mid1) in axes h0, h1, its normal turned with it. */
+static void pc_t3d_layer_vtx(const Vtx* v, Vtx* out, const double d[3], int layer, int h0, int h1, double mid0,
+                             double mid1) {
+    double p[3];
+    int k;
+
+    *out = *v;
+    for (k = 0; k < 3; k++) p[k] = v->v.ob[k] + d[k];
+    if (layer == 1) {
+        double a = p[h0] - mid0, b = p[h1] - mid1;
+        s8 na = (s8)v->v.cn[h0], nb = (s8)v->v.cn[h1];
+
+        p[h0] = mid0 - b;
+        p[h1] = mid1 + a;
+        out->v.cn[h0] = (u8)(s8)(nb == -128 ? 127 : -nb);
+        out->v.cn[h1] = (u8)na;
+    }
+    for (k = 0; k < 3; k++) out->v.ob[k] = pc_t3d_s16(p[k]);
+}
+
+/* Both layers in the commands of one: each load brings in the vertices of
+ * both, and each triangle list draws both, so the extra layer adds no
+ * command for emu64 to process. NULL when the list does not fit (a load
+ * past slot 15, a triangle on an older load, a branch). */
+static Gfx* pc_t3d_shift_merged(Gfx* card, const double d[3], int h0, int h1, double mid0, double mid1, int cmds,
+                                int verts) {
+    const Gfx* g;
+    int base = 0, n = 0, extra = 0, i;
+    u8 t[2 * (PC_T3D_MAX_TRIS + 64)][3];
+    Gfx* out;
+    Gfx* gp;
+    Vtx* vp;
+
+    for (g = card;; g++) {
+        u8 op = (u8)(g->words.w0 >> 24);
+
+        if (op == G_ENDDL) break;
+        if (op == G_DL && ((g->words.w0 >> 16) & 0xFF) == G_DL_NOPUSH) return NULL;
+        if (op == G_VTX) {
+            const Vtx* v;
+
+            pc_t3d_vtx_ptr(g, &v, &n);
+            base = pc_t3d_vtx_base(g);
+            if (base < 0 || base + 2 * n > 32) return NULL;
+            continue;
+        }
+        if (pc_t3d_is_tri(op)) {
+            int nt = 0, packets = pc_t3d_decode_tris(g, t, &nt, PC_T3D_MAX_TRIS + 64);
+
+            if (nt > PC_T3D_MAX_TRIS) return NULL;
+            for (i = 0; i < nt; i++) {
+                int k;
+
+                for (k = 0; k < 3; k++) {
+                    if (t[i][k] < base || t[i][k] >= base + n) return NULL;
+                }
+            }
+            extra += pc_t3d_trin_packets(2 * nt);
+            g += packets - 1;
+        }
+    }
+    out = (Gfx*)malloc(sizeof(Gfx) * (cmds + extra + 1) + sizeof(Vtx) * verts * 2 + 16);
+    if (out == NULL) return NULL;
+    gp = out;
+    vp = (Vtx*)(((uintptr_t)(out + cmds + extra + 1) + 15) & ~(uintptr_t)15);
+    for (g = card;; g++) {
+        u8 op = (u8)(g->words.w0 >> 24);
+
+        if (op == G_ENDDL) break;
+        if (op == G_VTX) {
+            const Vtx* v;
+
+            pc_t3d_vtx_ptr(g, &v, &n);
+            base = pc_t3d_vtx_base(g);
+            for (i = 0; i < n; i++) {
+                pc_t3d_layer_vtx(&v[i], &vp[i], d, 0, h0, h1, mid0, mid1);
+                pc_t3d_layer_vtx(&v[i], &vp[n + i], d, 1, h0, h1, mid0, mid1);
+            }
+            gSPVertex(gp++, vp, 2 * n, base);
+            vp += 2 * n;
+            continue;
+        }
+        if (pc_t3d_is_tri(op)) {
+            int nt = 0, packets = pc_t3d_decode_tris(g, t, &nt, PC_T3D_MAX_TRIS + 64);
+
+            for (i = 0; i < nt; i++) {
+                t[nt + i][0] = (u8)(t[i][0] + n);
+                t[nt + i][1] = (u8)(t[i][1] + n);
+                t[nt + i][2] = (u8)(t[i][2] + n);
+            }
+            pc_t3d_emit_trin(&gp, (const u8(*)[3])t, 2 * nt);
+            g += packets - 1;
+            continue;
+        }
+        *gp++ = *g;
+    }
+    gSPEndDisplayList(gp++);
+    return out;
+}
+
+static Gfx* pc_t3d_shift(Gfx* card, const double d[3], int layers, int up) {
+    const Gfx* g;
+    int cmds, verts = 0, k, layer, h0 = up == 0 ? 1 : 0, h1 = 2, ended = FALSE;
+    double lo[3] = { 1e30, 1e30, 1e30 }, hi[3] = { -1e30, -1e30, -1e30 }, mid0, mid1;
+    Gfx* out;
+    Gfx* gp;
+    Vtx* vp;
+
+    for (g = card, cmds = 0; cmds < 1024; cmds++, g++) {
+        u8 op = (u8)(g->words.w0 >> 24);
+
+        if (op == G_ENDDL) break;
+        if (op == G_DL && ((g->words.w0 >> 16) & 0xFF) == G_DL_NOPUSH) {
+            layers = 1; /* continues elsewhere: only moved */
+            break;
+        }
+        if (op == G_VTX) {
+            const Vtx* v;
+            int n, i;
+
+            if (!pc_t3d_vtx_ptr(g, &v, &n)) return NULL;
+            verts += n;
+            for (i = 0; i < n; i++) {
+                for (k = 0; k < 3; k++) {
+                    double p = v[i].v.ob[k] + d[k];
+
+                    if (p < lo[k]) lo[k] = p;
+                    if (p > hi[k]) hi[k] = p;
+                }
+            }
+        }
+    }
+    if (cmds >= 1024 || verts == 0) return NULL;
+    mid0 = (lo[h0] + hi[h0]) * 0.5;
+    mid1 = (lo[h1] + hi[h1]) * 0.5;
+    if (layers == 2) {
+        out = pc_t3d_shift_merged(card, d, h0, h1, mid0, mid1, cmds, verts);
+        if (out != NULL) return out;
+    }
+    out = (Gfx*)malloc(sizeof(Gfx) * (cmds * layers + 1) + sizeof(Vtx) * verts * layers + 16);
+    if (out == NULL) return NULL;
+    gp = out;
+    vp = (Vtx*)(((uintptr_t)(out + cmds * layers + 1) + 15) & ~(uintptr_t)15);
+    for (layer = 0; layer < layers && !ended; layer++) {
+        /* layer 1: a quarter turn, (a, b) -> (-b, a) about the middle */
+        for (g = card;; g++) {
+            u8 op = (u8)(g->words.w0 >> 24);
+
+            if (op == G_ENDDL) break;
+            if (op == G_DL && ((g->words.w0 >> 16) & 0xFF) == G_DL_NOPUSH) {
+                *gp++ = *g; /* a branch: ends this list */
+                ended = TRUE;
+                break;
+            }
+            if (op == G_VTX) {
+                const Vtx* v;
+                int n, i;
+
+                pc_t3d_vtx_ptr(g, &v, &n);
+                for (i = 0; i < n; i++) pc_t3d_layer_vtx(&v[i], &vp[i], d, layer, h0, h1, mid0, mid1);
+                gSPVertex(gp++, vp, n, pc_t3d_vtx_base(g));
+                vp += n;
+                continue;
+            }
+            *gp++ = *g;
+        }
+    }
+    if (!ended) gSPEndDisplayList(gp++);
+    return out;
+}
+
+/* Textures of the tree lists converted: drawn upscaled. */
+static const void* pc_t3d_hq_tex[PC_T3D_MAX_HQ_TEXTURES];
+static int pc_t3d_hq_count;
+
+static void pc_t3d_register_textures(const Gfx* dl, int depth) {
+    int i, k;
+
+    if (dl == NULL || depth > 2) return;
+    for (i = 0; i < 256; i++, dl++) {
+        u8 op = (u8)(dl->words.w0 >> 24);
+
+        if (op == G_ENDDL) return;
+        if (op == G_SETTIMG) {
+            const void* p = pc_t3d_ptr(dl->words.w1);
+
+            for (k = 0; k < pc_t3d_hq_count && pc_t3d_hq_tex[k] != p; k++) {}
+            if (p != NULL && k == pc_t3d_hq_count && pc_t3d_hq_count < PC_T3D_MAX_HQ_TEXTURES) {
+                pc_t3d_hq_tex[pc_t3d_hq_count++] = p;
+            }
+        } else if (op == G_DL) {
+            pc_t3d_register_textures((const Gfx*)pc_t3d_ptr(dl->words.w1), depth + 1);
+            if (((dl->words.w0 >> 16) & 0xFF) == G_DL_NOPUSH) return;
+        } else if (pc_t3d_is_tri(op)) {
+            u8 t[PC_T3D_MAX_TRIS + 64][3];
+            int n = 0, packets = pc_t3d_decode_tris(dl, t, &n, PC_T3D_MAX_TRIS + 64);
+
+            i += packets - 1;
+            dl += packets - 1;
+        }
+    }
+}
+
+/* Whether a texture image belongs to a converted tree (the texture loader
+ * draws those upscaled). */
+int pc_tree3d_hq_texture(const void* image) {
+    int k;
+
+    for (k = 0; k < pc_t3d_hq_count; k++) {
+        if (pc_t3d_hq_tex[k] == image) return TRUE;
+    }
+    return FALSE;
+}
+
+/* The VR version of a tree part's list: a trunk, stump or falling trunk
+ * piece made solid (beyond the solid range a cheaper trunk), a canopy
+ * centred over its trunk (broadleaf canopies with their extra layer), or
+ * the list itself for everything else. solid_ok: within the solid range.
+ * mat: the material list drawn before it (may be NULL; the card's own
+ * commands and the lists it calls count too). */
+Gfx* pc_tree3d_mesh(Gfx* card, Gfx* mat, int solid_ok) {
+    int i, kind = PC_T3D_NONE, key = -1, species = PC_T3D_BROADLEAF;
+    Gfx* solid = NULL;
+    Gfx* far = NULL;
+
+    if (card == NULL) {
+        return card;
+    }
+    for (i = 0; i < pc_t3d_cache_count; i++) {
+        if (pc_t3d_cache[i].card == card) {
+            return solid_ok ? pc_t3d_cache[i].solid : pc_t3d_cache[i].far;
+        }
+    }
+    for (i = 0; i < (int)(sizeof(pc_t3d_kinds) / sizeof(pc_t3d_kinds[0])); i++) {
+        if (pc_t3d_kinds[i].dl == card) {
+            kind = pc_t3d_kinds[i].kind;
+            key = pc_t3d_kinds[i].key;
+            species = pc_t3d_kinds[i].species;
+            break;
+        }
+    }
+    if (pc_t3d_cache_count >= PC_T3D_CACHE) {
+        return card;
+    }
+    if (kind != PC_T3D_NONE) {
+        pc_t3d_register_textures(mat, 0);
+        pc_t3d_register_textures(card, 0);
+    }
+    if (kind == PC_T3D_CANOPY || kind == PC_T3D_CANOPY_FX) {
+        double d[3];
+        int up = kind == PC_T3D_CANOPY_FX ? 0 : 1;
+
+        if (pc_t3d_canopy_offset(key, d)) {
+            if (kind == PC_T3D_CANOPY_FX) {
+                /* the animations' frame: x up, y the standing -x */
+                double e[3];
+
+                e[0] = d[1];
+                e[1] = -d[0];
+                e[2] = d[2];
+                memcpy(d, e, sizeof(d));
+            }
+            solid = pc_t3d_shift(card, d, species == PC_T3D_BROADLEAF ? 2 : 1, up);
+        }
+        if (solid == NULL) solid = card;
+        far = solid;
+    } else if (kind != PC_T3D_NONE) {
+        solid = pc_t3d_build(card, mat, kind, species, FALSE);
+        if (kind != PC_T3D_LOG) far = pc_t3d_build(card, mat, kind, species, TRUE);
+        if (solid == NULL) solid = card; /* cannot be read: assets load once at boot, so this is final */
+        if (far == NULL) far = solid == card ? card : solid;
+    } else {
+        solid = far = card;
+    }
+    pc_t3d_cache[pc_t3d_cache_count].card = card;
+    pc_t3d_cache[pc_t3d_cache_count].solid = solid;
+    pc_t3d_cache[pc_t3d_cache_count].far = far;
+    pc_t3d_cache[pc_t3d_cache_count].kind = kind;
+    pc_t3d_cache_count++;
+    if (kind != PC_T3D_NONE && pc_t3d_logged < 40) {
+        static const char* const names[] = { "", "trunk", "stump", "falling piece", "canopy", "animated canopy" };
+        static const char* const sp[] = { "broadleaf", "cedar", "palm", "fruit/lights" };
+
+        pc_t3d_logged++;
+        printf("[VRTree] %s %s %p: %s\n", sp[species], names[kind], (void*)card,
+               solid == card ? "kept as it was"
+               : kind < PC_T3D_CANOPY ? (far != solid ? "solid, with its far trunk" : "solid")
+               : species == PC_T3D_BROADLEAF ? "centred on its trunk, with its extra layer" : "centred on its trunk");
+    }
+    return solid_ok ? solid : far;
+}

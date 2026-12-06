@@ -31,6 +31,8 @@ enum {
     ITEM_CSTICK_DEADZONE,
     ITEM_BINDINGS,
     ITEM_VR_EMPTY_HANDS,
+    ITEM_VR_ARM_IK,
+    ITEM_VR_TREE_LOD,
     ITEM_VR_TURNING,
     ITEM_VR_MOTION_SWINGS,
 };
@@ -90,6 +92,8 @@ static const Tab s_tabs[] = {
  * changing the desktop window, render targets, or controller bindings. */
 static const Item tab_vr_items[] = {
     { "Hand visuals",   ITEM_VR_EMPTY_HANDS,   0 },
+    { "Arm IK",         ITEM_VR_ARM_IK,        0 },
+    { "Tree detail",    ITEM_VR_TREE_LOD,      0 },
     { "Turning",        ITEM_VR_TURNING,       0 },
     { "Motion swings",  ITEM_VR_MOTION_SWINGS, 0 },
     { "Master volume",  ITEM_MASTER_VOLUME,   0 },
@@ -260,6 +264,8 @@ static void recompute_dirty(void) {
     if (s_vr_only) {
         s_pending_dirty =
             (s_pending.vr_empty_hands != g_pc_settings.vr_empty_hands) ||
+            (s_pending.vr_arm_ik != g_pc_settings.vr_arm_ik) ||
+            (s_pending.vr_tree_lod != g_pc_settings.vr_tree_lod) ||
             (s_pending.fp_snap_degrees != g_pc_settings.fp_snap_degrees) ||
             (s_pending.vr_motion_swing != g_pc_settings.vr_motion_swing) ||
             (s_pending.master_volume != g_pc_settings.master_volume);
@@ -343,6 +349,25 @@ static void item_cycle(int id, int dir) {
         case ITEM_VR_EMPTY_HANDS:
             s_pending.vr_empty_hands = !s_pending.vr_empty_hands;
             break;
+        case ITEM_VR_ARM_IK:
+            s_pending.vr_arm_ik = !s_pending.vr_arm_ik;
+            break;
+        case ITEM_VR_TREE_LOD: {
+            /* full-detail radius presets, tiles: every tree cheap .. every tree full */
+            static const int steps[] = { 0, 2, 3, 5, 8, 12, 24, 48, 99 };
+            const int count = (int)(sizeof(steps) / sizeof(steps[0]));
+            int i = 0;
+
+            while (i < count && steps[i] < s_pending.vr_tree_lod) i++;
+            if (dir > 0) {
+                i = (i < count && steps[i] == s_pending.vr_tree_lod) ? i + 1 : i;
+                if (i >= count) i = 0;
+            } else {
+                i = i - 1;
+                if (i < 0) i = count - 1;
+            }
+            s_pending.vr_tree_lod = steps[i];
+        } break;
         case ITEM_VR_TURNING: {
             static const int steps[] = { 0, 30, 45, 90 };
             int next = dir > 0 ? 0 : 90;
@@ -435,6 +460,14 @@ static void item_format(int id, char* buf, size_t n) {
         case ITEM_VR_EMPTY_HANDS:
             snprintf(buf, n, "%s", s_pending.vr_empty_hands ? "< On >" : "< Off >");
             break;
+        case ITEM_VR_ARM_IK:
+            snprintf(buf, n, "%s", s_pending.vr_arm_ik ? "< On >" : "< Off >");
+            break;
+        case ITEM_VR_TREE_LOD:
+            if (s_pending.vr_tree_lod <= 0) snprintf(buf, n, "< All cheap >");
+            else if (s_pending.vr_tree_lod >= 99) snprintf(buf, n, "< All full >");
+            else snprintf(buf, n, "< Full within %d tiles >", s_pending.vr_tree_lod);
+            break;
         case ITEM_VR_TURNING:
             if (s_pending.fp_snap_degrees == 0) snprintf(buf, n, "< Smooth >");
             else snprintf(buf, n, "< Snap %d >", s_pending.fp_snap_degrees);
@@ -476,6 +509,8 @@ static int item_changed(int id) {
         case ITEM_BORDERLESS_ACRES: return s_pending.borderless_acres != g_pc_settings.borderless_acres;
         case ITEM_NES_ASPECT:    return s_pending.nes_aspect    != g_pc_settings.nes_aspect;
         case ITEM_VR_EMPTY_HANDS: return s_pending.vr_empty_hands != g_pc_settings.vr_empty_hands;
+        case ITEM_VR_ARM_IK: return s_pending.vr_arm_ik != g_pc_settings.vr_arm_ik;
+        case ITEM_VR_TREE_LOD: return s_pending.vr_tree_lod != g_pc_settings.vr_tree_lod;
         case ITEM_VR_TURNING: return s_pending.fp_snap_degrees != g_pc_settings.fp_snap_degrees;
         case ITEM_VR_MOTION_SWINGS: return s_pending.vr_motion_swing != g_pc_settings.vr_motion_swing;
         case ITEM_MASTER_VOLUME: return s_pending.master_volume != g_pc_settings.master_volume;
@@ -547,10 +582,12 @@ static void apply_pending(void) {
     if (!s_pending_dirty) return;
 
     if (s_vr_only) {
-        /* These four consumers read settings live. Avoid pc_settings_apply:
+        /* These consumers read settings live. Avoid pc_settings_apply:
          * it also changes SDL window/display state, unrelated to this page.
          * Copy only our fields so unrelated live changes are preserved. */
         g_pc_settings.vr_empty_hands = s_pending.vr_empty_hands;
+        g_pc_settings.vr_arm_ik = s_pending.vr_arm_ik;
+        g_pc_settings.vr_tree_lod = s_pending.vr_tree_lod;
         g_pc_settings.fp_snap_degrees = s_pending.fp_snap_degrees;
         g_pc_settings.vr_motion_swing = s_pending.vr_motion_swing;
         g_pc_settings.master_volume = s_pending.master_volume;

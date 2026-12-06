@@ -102,6 +102,21 @@ extern int g_pc_target_h;
 #define PC_NOOP_WIDESCREEN_STRETCH_OFF 0xAC5700u
 extern int g_pc_widescreen_stretch;
 
+/* --- VR draw phases (NOOPTag markers, read by emu64 during DL processing) ---
+ * MENU: everything between BEGIN and END (a game submenu's own draws, 3D item
+ *   previews included) renders to the floating UI panel with the game's own
+ *   matrices, while the world around it keeps rendering in stereo.
+ * SCREEN: ortho draws between BEGIN and END (fades, door/scene wipes) render
+ *   to a head-locked layer that covers the whole field of view.
+ * Both reset at the start of every eye pass. No effect outside VR. */
+#define PC_NOOP_VR_MENU_BEGIN   0xAC5710u
+#define PC_NOOP_VR_MENU_END     0xAC5711u
+#define PC_NOOP_VR_SCREEN_BEGIN 0xAC5712u
+#define PC_NOOP_VR_SCREEN_END   0xAC5713u
+void pc_gx_vr_marker(unsigned int tag);
+/* 1 while a VR menu or screen phase draws with the game's own camera */
+int pc_gx_vr_flat_phase(void);
+
 /* --- Functions --- */
 void pc_platform_init(void);
 void pc_platform_shutdown(void);

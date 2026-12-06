@@ -74,6 +74,11 @@ s16 pc_fp_camera_yaw(void);
 
 /* 1 while the player model should not be rendered (shadow still draws). */
 int pc_fp_hide_player(void);
+/* First person: the view anchor yaw without head yaw (binary angle). */
+s16 pc_fp_body_yaw(void);
+/* VR arm IK: the drawn body's eye height above its feet (game units), sent
+ * each draw so the first-person eye sits at the model's head. */
+void pc_fp_set_body_eye_height(float h);
 
 /* Motion tools: current item main index (written by the item draw
  * dispatcher) and whether it's a swingable tool (axe/net/rod/shovel). */

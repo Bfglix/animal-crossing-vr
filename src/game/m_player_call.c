@@ -3,6 +3,7 @@
 #include "m_player.h"
 #include "m_name_table.h"
 #include "m_play.h"
+#include "m_submenu.h"
 
 static mActor_proc Player_actor_ct_func;
 static mActor_proc Player_actor_dt_func;
@@ -70,6 +71,17 @@ static void Player_actor_move_call(ACTOR* actor, GAME* game) {
 static void Player_actor_draw_call(ACTOR* actor, GAME* game) {
     GAME_PLAY* play = (GAME_PLAY*)game;
 
+#ifdef TARGET_PC
+    /* VR keeps drawing the world behind an open menu. On the GameCube the
+     * player and the menu overlay share one memory area, so loading the
+     * player here would evict the menu and its draw would be skipped; on PC
+     * both are always resident, so draw the player without relinking. */
+    if (play->submenu.process_status != mSM_PROCESS_WAIT && !SubmenuArea_IsPlayer() &&
+        Player_actor_draw_func != NULL) {
+        Player_actor_draw_func(actor, game);
+        return;
+    }
+#endif
     load_player(&play->submenu);
     Player_actor_draw_func(actor, game);
 }

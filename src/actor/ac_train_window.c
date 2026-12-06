@@ -188,6 +188,7 @@ ACTOR_PROFILE Train_Window_Profile = {
 static int aTrainWindow_NoDraw(ACTOR*, GAME*);
 static int aTrainWindow_DrawGoneOutTunnel(ACTOR*, GAME*);
 static int aTrainWindow_DrawInTunnel(ACTOR*, GAME*);
+static int aTrainWindow_DrawGoingOutTunnel(ACTOR*, GAME*);
 
 extern Gfx rom_train_out_tunnel_model[];
 extern Gfx rom_train_out_bgsky_model[];
@@ -293,6 +294,26 @@ static void Train_Window_Actor_move(ACTOR* actor, GAME* game) {
     window->TreeScrollx += 5;
 #endif
     add_calc(&window->xlu_alpha, aTW_GetNowAlpha(), window->scroll_speed, 50.0f, 1.0f);
+#ifdef TARGET_PC
+    {
+        /* Diagnostic: report the window's scenery stage and scroll every ~2 s. */
+        static f32 diag_frames;
+        static void* diag_stage;
+
+        diag_frames += (f32)game->graph->dt_num_60fps_frames;
+        if (diag_stage != (void*)window->draw_type || diag_frames >= 120.0f) {
+            printf("[TrainWindow] stage=%s tree_scroll=%d single=%d two=%d alpha=%.0f sunlight=%d\n",
+                   window->draw_type == aTrainWindow_NoDraw ? "start" :
+                   window->draw_type == aTrainWindow_DrawInTunnel ? "tunnel" :
+                   window->draw_type == aTrainWindow_DrawGoingOutTunnel ? "leaving-tunnel" :
+                   window->draw_type == aTrainWindow_DrawGoneOutTunnel ? "outside" : "other",
+                   (int)window->TreeScrollx, (int)window->Single_Scrollx, (int)window->Two_Scrollx1,
+                   window->xlu_alpha, (int)Common_Get(sunlight_flag));
+            diag_stage = (void*)window->draw_type;
+            diag_frames = 0.0f;
+        }
+    }
+#endif
     if ((Common_Get(time.now_sec) < 14400) || (Common_Get(time.now_sec) >= 72000)) {
         alpha = 0.0f;
     } else if (Common_Get(time.now_sec) >= 43200) {

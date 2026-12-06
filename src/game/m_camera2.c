@@ -13,6 +13,8 @@
 
 #ifdef TARGET_PC
 #include "pc_fp_camera.h"
+#include "pc_settings.h"
+#include "m_name_table.h"
 /* Distinguish ordinary fishing from scripted SIMPLE camera requests. Modes
  * 0 and 1 keep their original meanings; this mode uses the same stock motion
  * as 0, with a first-person view override when the player enables it. */
@@ -200,6 +202,45 @@ static void Camera2_SetDirectionAngleXYZ(GAME_PLAY* play, const s_xyz* goal_dir,
     *dir = *goal_dir;
 }
 
+#ifdef TARGET_PC
+/* VR train intro helpers (see Camera2_SetView). */
+static int pc_vr_train_seat_active = FALSE; /* seated view in use this frame */
+static xyz_t pc_vr_train_seat_eye;
+
+/* For the train hosts (Rover etc.): where the seated VR player's eyes are, so
+ * their head-look aims at the player instead of the original camera spot. */
+extern int Camera2_pc_vr_train_seat_eye(xyz_t* out) {
+    if (!pc_vr_train_seat_active) {
+        return FALSE;
+    }
+    *out = pc_vr_train_seat_eye;
+    return TRUE;
+}
+
+/* Head height of the sleeping passenger (SP_NPC_SLEEP_OBABA), who sits on the
+ * right-hand seats: the seated player's eyes are put at the same height.
+ * Returns 0 until she has been placed and animated. */
+static f32 Camera2_pc_vr_train_passenger_head_y(GAME_PLAY* play) {
+    ACTOR* actor;
+
+    for (actor = play->actor_info.list[ACTOR_PART_NPC].actor; actor != NULL; actor = actor->next_actor) {
+        if (actor->npc_id == SP_NPC_SLEEP_OBABA && actor->drawn &&
+            actor->eye.position.y > actor->world.position.y + 5.0f) {
+            return actor->eye.position.y;
+        }
+    }
+    return 0.0f;
+}
+static int Camera2_pc_vr_train_scene(void) {
+    extern int pc_vr_active(void);
+    const int scene = Save_Get(scene_no);
+
+    return pc_vr_active() &&
+           (scene == SCENE_START_DEMO || scene == SCENE_START_DEMO2 || scene == SCENE_START_DEMO3);
+}
+
+#endif
+
 static void Camera2_SetView(GAME_PLAY* play) {
     Camera2* camera = &play->camera;
     xyz_t* eye;
@@ -251,7 +292,9 @@ static void Camera2_SetView(GAME_PLAY* play) {
          * attract loop stays on its stock camera: with fp_mode=1 in
          * settings, FP should begin with gameplay, not on the title
          * screen (mEv_TITLEDEMO_NONE == 0). */
-        int fp_now = g_pc_fp_mode && fp_player != NULL &&
+        /* VR train intro: one fixed viewpoint for the whole scene (below), so
+         * first person must not take over when a conversation starts. */
+        int fp_now = g_pc_fp_mode && fp_player != NULL && !Camera2_pc_vr_train_scene() &&
                      mEv_CheckTitleDemo() == 0 &&
                      (camera->now_main_index == CAMERA2_PROCESS_NORMAL ||
                       camera->now_main_index == CAMERA2_PROCESS_WADE ||
@@ -280,11 +323,38 @@ static void Camera2_SetView(GAME_PLAY* play) {
             fp_pos[1] = fp_player->actor_class.world.position.y;
             fp_pos[2] = fp_player->actor_class.world.position.z;
 
+            {
+                /* VR: opening a door plays an animation that walks the player
+                 * into the doorway; carrying the headset view along with it
+                 * moves the whole world around the player. Hold the eye where
+                 * it was until the scene changes. */
+                static int door_hold = FALSE;
+                static float door_pos[3];
+                extern int pc_vr_active(void);
+
+                if (pc_vr_active() && fp_player->now_main_index == mPlayer_INDEX_DOOR) {
+                    if (!door_hold) {
+                        door_pos[0] = fp_pos[0];
+                        door_pos[1] = fp_pos[1];
+                        door_pos[2] = fp_pos[2];
+                        door_hold = TRUE;
+                        printf("[VRDoor] holding the view while the door opens\n");
+                    }
+                    fp_pos[0] = door_pos[0];
+                    fp_pos[1] = door_pos[1];
+                    fp_pos[2] = door_pos[2];
+                } else {
+                    door_hold = FALSE;
+                }
+            }
+
             /* Entering a conversation (or toggling FP on mid-conversation):
-             * turn to face the partner so they stand in front of you (one
-             * snap — a comfortable cut in VR) */
+             * turn to face the partner so they stand in front of you. Flat
+             * screen only: in VR the player turns their own head, and a forced
+             * snap toward the speaker rotates the whole world around them. */
             int fp_resnap = pc_fp_consume_resnap();
-            if (camera->now_main_index == CAMERA2_PROCESS_TALK &&
+            extern int pc_vr_active(void);
+            if (!pc_vr_active() && camera->now_main_index == CAMERA2_PROCESS_TALK &&
                 (fp_resnap || pc_fp_last_index != CAMERA2_PROCESS_TALK)) {
                 ACTOR* partner = camera->main_data.talk.speaker_actor;
                 if (partner == NULL || partner == &fp_player->actor_class) {
@@ -338,6 +408,82 @@ static void Camera2_SetView(GAME_PLAY* play) {
     setPerspectiveView(view, camera->perspective.fov_y, camera->perspective.near, camera->perspective.far);
     xyz_t_add(center, &camera->offset_center, &final_center);
     xyz_t_add(eye, &camera->offset_eye, &final_eye);
+#ifdef TARGET_PC
+    {
+        /* VR: in the opening train scenes (Rover asks the name and date),
+         * Rover's actor re-locks the camera every frame (aNGD_set_camera): the
+         * eye sits behind the open back end of the carriage model, with a small
+         * tremor, and the target swings to Rover's face whenever he speaks.
+         * Re-aiming turns and moves the whole world around a headset player, so
+         * the view is held still for the whole scene:
+         * - vr_intro_seat_view = 1 (default): sit on the left seat of the row
+         *   added at the back end (rom_train_in.c, pc_train_vr_back_set), facing
+         *   Rover across the aisle. World units: the carriage model is drawn at
+         *   1/16 scale, floor y 40, seats x 60..120 (left) and 160..220 (right);
+         *   the added row's backrest is at z 355..360 and its cushion top at y 72.
+         * - vr_intro_seat_view = 0: hold the train camera's own position (taken
+         *   again only when that camera relocates, as the scene's first lock is a
+         *   brief one from the player-select step). */
+        static int train_view_valid = FALSE;
+        static xyz_t train_eye;
+        static xyz_t train_center;
+        static int train_last_index = -1;
+        static f32 train_seat_eye_y = 0.0f; /* from the sleeping passenger's head, once */
+        extern void pc_train_vr_back_set(int on);
+
+        pc_train_vr_back_set(Camera2_pc_vr_train_scene()); /* close the carriage's open back end */
+        pc_vr_train_seat_active = FALSE;
+        if (!Camera2_pc_vr_train_scene()) {
+            train_view_valid = FALSE;
+            train_last_index = -1;
+            train_seat_eye_y = 0.0f;
+        } else {
+            if (camera->now_main_index != train_last_index) {
+                printf("[VRTrain] camera process %d -> %d eye=(%.0f,%.0f,%.0f) center=(%.0f,%.0f,%.0f)\n",
+                       train_last_index, camera->now_main_index, final_eye.x, final_eye.y, final_eye.z,
+                       final_center.x, final_center.y, final_center.z);
+                train_last_index = camera->now_main_index;
+            }
+            if (g_pc_settings.vr_intro_seat_view) {
+                if (!train_view_valid) {
+                    printf("[VRTrain] seated view on the added back seat, facing Rover\n");
+                }
+                if (train_seat_eye_y == 0.0f) {
+                    /* Eyes at the sleeping passenger's head height (she sits on
+                     * the right-hand seats, lower right of the view), taken once
+                     * so her sleeping animation does not move the view. */
+                    f32 head_y = Camera2_pc_vr_train_passenger_head_y(play);
+
+                    if (head_y > 0.0f) {
+                        train_seat_eye_y = CLAMP(head_y, 50.0f, 110.0f);
+                        printf("[VRTrain] seated eye height %.1f from the sleeping passenger (head y %.1f)\n",
+                               train_seat_eye_y, head_y);
+                    }
+                }
+                train_eye.x = 90.0f;     /* left seat, across the aisle from Rover (x 100) */
+                /* until the passenger is found: 40 above the floor (train camera height) */
+                train_eye.y = train_seat_eye_y != 0.0f ? train_seat_eye_y : 80.0f;
+                train_eye.z = 345.0f;    /* above the cushion, just in front of the backrest */
+                train_center = train_eye;
+                train_center.z -= 100.0f; /* level, toward the middle of the carriage */
+                train_view_valid = TRUE;
+                pc_vr_train_seat_active = TRUE;
+                pc_vr_train_seat_eye = train_eye;
+            } else if (camera->now_main_index == CAMERA2_PROCESS_LOCK &&
+                       (!train_view_valid || Math3DLength(&final_eye, &train_eye) > 60.0f)) {
+                train_eye = final_eye;
+                train_center = final_center;
+                train_view_valid = TRUE;
+                printf("[VRTrain] holding view eye=(%.0f,%.0f,%.0f) center=(%.0f,%.0f,%.0f)\n", train_eye.x,
+                       train_eye.y, train_eye.z, train_center.x, train_center.y, train_center.z);
+            }
+            if (train_view_valid) {
+                final_eye = train_eye;
+                final_center = train_center;
+            }
+        }
+    }
+#endif
     setLookAtView(view, &final_eye, &final_center, &camera->lookat.up);
 }
 

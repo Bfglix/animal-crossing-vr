@@ -59,6 +59,13 @@ void pc_vr_set_fp_scale(int fp_active);
  * the held tool at the real right-controller pose. Returns 0 when the
  * normal animated hand matrix should be used. */
 int pc_vr_hand_tool_mtx(float out[12]);
+/* VR first person with vr_arm_ik: controller grip positions in game world
+ * units (out[0] left, out[1] right). Returns a mask of valid hands
+ * (bit 0 left, bit 1 right), 0 when arm IK is off or unavailable. */
+int pc_vr_arm_ik_targets(float out[2][3]);
+/* VR: the headset position in game world units and the world scale
+ * (meters per game unit); 0 when there is no tracked head pose. */
+int pc_vr_head_world(float out[3]);
 
 /* Render-only catch/discovery anchor in front of the headset. Row-major 3x4,
  * game-world position and unit billboard basis. Caller must restrict use to

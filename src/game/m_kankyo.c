@@ -2257,8 +2257,11 @@ extern void Global_kankyo_set(GAME_PLAY* play, Kankyo* kankyo, Global_light* glo
                      l_mEnv_electric_light.now_weather == mEnv_WEATHER_SNOW) ? 1.0f : 0.0f;
         float next = (l_mEnv_electric_light.next_weather == mEnv_WEATHER_RAIN ||
                       l_mEnv_electric_light.next_weather == mEnv_WEATHER_SNOW) ? 1.0f : 0.0f;
+        /* VR keeps drawing the world behind an open menu (its previews go to
+         * the menu panel, where the sky is never drawn), so keep the sky. */
+        extern int pc_vr_active(void);
         pc_sky_set_environment(mFI_GET_TYPE(mFI_GetFieldId()) == mFI_FIELD_FG &&
-                               play->submenu.process_status == mSM_PROCESS_WAIT,
+                               (play->submenu.process_status == mSM_PROCESS_WAIT || pc_vr_active()),
                                (float)Common_Get(time).now_sec,
                                now + (next-now)*l_mEnv_electric_light.change_weather_env_rate);
     }

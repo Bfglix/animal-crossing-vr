@@ -53,6 +53,428 @@ static int Player_actor_draw_Before_FirstPerson(GAME* game, cKF_SkeletonInfo_R_c
     *gfx_pp = NULL;
     return keep_chain;
 }
+
+/* --- VR arm IK (vr_arm_ik) ---------------------------------------------------
+ * In VR first person the body is drawn (head hidden) and each arm bends
+ * toward its controller: the upper arm aims at an elbow solved by two-bone IK
+ * and the forearm at the controller, both by turning the animated joint
+ * rotation the shortest way, so the animation's twist is kept. Runs inside
+ * the skeleton walk, where the current matrix is the parent joint's
+ * model-to-world matrix. Targets are the controllers' grip positions in game
+ * world units, the same place the floating hands are drawn. */
+typedef struct {
+    int mask;           /* bit 0 = left, bit 1 = right: target valid this draw */
+    f32 target[2][3];   /* controller positions, world */
+    f32 elbow[2][3];    /* solved elbow positions, world */
+    f32 reach[2];       /* diagnostics: arm reach and controller distance from the shoulder */
+    f32 dist[2];
+    int solved;         /* bitmask: arms the IK actually turned this draw */
+    f32 chest[3];       /* chest joint origin, world */
+    /* Body fitting: the body is scaled so its arms are as long as a person's
+     * and placed so its shoulders sit under the headset; the legs stretch to
+     * the ground. */
+    int fitted;             /* this draw uses the fitted body transform */
+    f32 shoulder[2][3];     /* shoulder joint origins this draw, world */
+    int shoulder_seen;      /* bitmask */
+    f32 root_inv[3][3];     /* inverse of the body transform's linear part */
+    f32 root_t[3];          /* body transform translation */
+    f32 shoulder_local[3];  /* shoulder midpoint in model space (last draw) */
+    int have_local;
+    f32 ground_y;
+    f32 head_joint[3];      /* head joint origin, world (diagnostics) */
+    f32 body_yaw;           /* binary angle, the headset's yaw */
+    int body_yaw_valid;
+    int logged;
+} Player_vr_ik_c;
+
+#define PLIK_ARM_REACH_M     0.58f /* shoulder to the middle of the grip */
+#define PLIK_SHOULDER_DROP_M 0.23f /* eyes above the shoulders: sets the camera height */
+#define PLIK_SHOULDER_BACK_M 0.30f /* shoulders behind the eyes: the eye sits at the front of the model's face */
+
+static Player_vr_ik_c Player_vr_ik;
+
+static void PlIK_mtx3(const MtxF* f, f32 m[3][3]) {
+    m[0][0] = f->xx; m[0][1] = f->xy; m[0][2] = f->xz;
+    m[1][0] = f->yx; m[1][1] = f->yy; m[1][2] = f->yz;
+    m[2][0] = f->zx; m[2][1] = f->zy; m[2][2] = f->zz;
+}
+
+static void PlIK_mul(f32 a[3][3], f32 b[3][3], f32 out[3][3]) {
+    f32 r[3][3];
+    int i, j;
+
+    for (i = 0; i < 3; i++) {
+        for (j = 0; j < 3; j++) {
+            r[i][j] = a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j];
+        }
+    }
+    memcpy(out, r, sizeof(r));
+}
+
+static void PlIK_apply(f32 m[3][3], const f32 v[3], f32 out[3]) {
+    f32 r[3];
+    int i;
+
+    for (i = 0; i < 3; i++) {
+        r[i] = m[i][0] * v[0] + m[i][1] * v[1] + m[i][2] * v[2];
+    }
+    out[0] = r[0]; out[1] = r[1]; out[2] = r[2];
+}
+
+static int PlIK_inverse(f32 m[3][3], f32 out[3][3]) {
+    f32 det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) -
+              m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) +
+              m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    f32 k;
+
+    if (fabsf(det) < 1e-12f) {
+        return FALSE;
+    }
+    k = 1.0f / det;
+    out[0][0] = (m[1][1] * m[2][2] - m[1][2] * m[2][1]) * k;
+    out[0][1] = (m[0][2] * m[2][1] - m[0][1] * m[2][2]) * k;
+    out[0][2] = (m[0][1] * m[1][2] - m[0][2] * m[1][1]) * k;
+    out[1][0] = (m[1][2] * m[2][0] - m[1][0] * m[2][2]) * k;
+    out[1][1] = (m[0][0] * m[2][2] - m[0][2] * m[2][0]) * k;
+    out[1][2] = (m[0][2] * m[1][0] - m[0][0] * m[1][2]) * k;
+    out[2][0] = (m[1][0] * m[2][1] - m[1][1] * m[2][0]) * k;
+    out[2][1] = (m[0][1] * m[2][0] - m[0][0] * m[2][1]) * k;
+    out[2][2] = (m[0][0] * m[1][1] - m[0][1] * m[1][0]) * k;
+    return TRUE;
+}
+
+static f32 PlIK_len(const f32 v[3]) {
+    return sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+}
+
+static int PlIK_norm(f32 v[3]) {
+    f32 l = PlIK_len(v);
+
+    if (l < 1e-6f) {
+        return FALSE;
+    }
+    v[0] /= l; v[1] /= l; v[2] /= l;
+    return TRUE;
+}
+
+/* Forearm bone of one arm in its forearm joint's frame. The right forearm
+ * ends at the hand joint. The left arm has no hand joint: the game's left hand
+ * point (1100 along x, left_hand_pos) is where held items attach, well past
+ * the hand, so use the right forearm's length along the same axis. */
+static void PlIK_forearm(cKF_SkeletonInfo_R_c* kf, int arm, f32 out[3]) {
+    const cKF_Joint_R_c* hand = &kf->skeleton->joint_table[mPlayer_JOINT_HAND];
+
+    out[0] = hand->translation.x;
+    out[1] = hand->translation.y;
+    out[2] = hand->translation.z;
+    if (arm == 0) {
+        out[0] = PlIK_len(out);
+        out[1] = out[2] = 0.0f;
+    }
+}
+
+/* Turn joint rotation *rot (local, animated) so the bone vector bone_local
+ * (in the joint's own frame) points from the joint origin at the world point
+ * aim. Current matrix = parent joint, trans = the joint's offset in it. */
+static void PlIK_aim_joint(s_xyz* rot, const xyz_t* trans, const f32 bone_local[3], const f32 aim[3]) {
+    MtxF* parent = get_Matrix_now();
+    MtxF tmp;
+    f32 p[3][3], p_inv[3][3], r_anim[3][3], q[3][3], a[3][3], r_new[3][3];
+    f32 origin[3], cur[3], want[3], axis[3];
+    f32 c, s, t;
+
+    PlIK_mtx3(parent, p);
+    if (!PlIK_inverse(p, p_inv)) {
+        return;
+    }
+    origin[0] = p[0][0] * trans->x + p[0][1] * trans->y + p[0][2] * trans->z + parent->xw;
+    origin[1] = p[1][0] * trans->x + p[1][1] * trans->y + p[1][2] * trans->z + parent->yw;
+    origin[2] = p[2][0] * trans->x + p[2][1] * trans->y + p[2][2] * trans->z + parent->zw;
+
+    Matrix_push();
+    Matrix_mult(&MtxF_clear, MTX_LOAD);
+    Matrix_softcv3_mult(&ZeroVec, rot);
+    PlIK_mtx3(get_Matrix_now(), r_anim);
+    Matrix_pull();
+
+    /* current and wanted bone directions, world */
+    PlIK_apply(r_anim, bone_local, cur);
+    PlIK_apply(p, cur, cur);
+    want[0] = aim[0] - origin[0];
+    want[1] = aim[1] - origin[1];
+    want[2] = aim[2] - origin[2];
+    if (!PlIK_norm(cur) || !PlIK_norm(want)) {
+        return;
+    }
+
+    /* q: shortest rotation from cur to want (Rodrigues) */
+    axis[0] = cur[1] * want[2] - cur[2] * want[1];
+    axis[1] = cur[2] * want[0] - cur[0] * want[2];
+    axis[2] = cur[0] * want[1] - cur[1] * want[0];
+    s = PlIK_len(axis);
+    c = cur[0] * want[0] + cur[1] * want[1] + cur[2] * want[2];
+    if (s < 1e-5f) {
+        if (c > 0.0f) {
+            return; /* already aimed */
+        }
+        /* opposite: any perpendicular axis */
+        axis[0] = -cur[1]; axis[1] = cur[0]; axis[2] = 0.0f;
+        if (!PlIK_norm(axis)) {
+            axis[0] = 0.0f; axis[1] = -cur[2]; axis[2] = cur[1];
+            PlIK_norm(axis);
+        }
+        s = 0.0f;
+        c = -1.0f;
+    } else {
+        axis[0] /= s; axis[1] /= s; axis[2] /= s;
+    }
+    t = 1.0f - c;
+    q[0][0] = c + axis[0] * axis[0] * t;
+    q[0][1] = axis[0] * axis[1] * t - axis[2] * s;
+    q[0][2] = axis[0] * axis[2] * t + axis[1] * s;
+    q[1][0] = axis[1] * axis[0] * t + axis[2] * s;
+    q[1][1] = c + axis[1] * axis[1] * t;
+    q[1][2] = axis[1] * axis[2] * t - axis[0] * s;
+    q[2][0] = axis[2] * axis[0] * t - axis[1] * s;
+    q[2][1] = axis[2] * axis[1] * t + axis[0] * s;
+    q[2][2] = c + axis[2] * axis[2] * t;
+
+    /* local: r_new = P^-1 * q * P * r_anim */
+    PlIK_mul(p_inv, q, a);
+    PlIK_mul(a, p, a);
+    PlIK_mul(a, r_anim, r_new);
+
+    tmp = MtxF_clear;
+    tmp.xx = r_new[0][0]; tmp.xy = r_new[0][1]; tmp.xz = r_new[0][2];
+    tmp.yx = r_new[1][0]; tmp.yy = r_new[1][1]; tmp.yz = r_new[1][2];
+    tmp.zx = r_new[2][0]; tmp.zy = r_new[2][1]; tmp.zz = r_new[2][2];
+    Matrix_to_rotate2_new(&tmp, rot, MTX_LOAD);
+}
+
+/* Two-bone solve for one arm at its upper-arm joint (current matrix = arm
+ * base). Leaves the elbow in Player_vr_ik.elbow and clamps the target to the
+ * arm's reach. */
+static void PlIK_arm_upper(cKF_SkeletonInfo_R_c* kf, int arm, int joint_no, s_xyz* rot, xyz_t* trans) {
+    MtxF* parent = get_Matrix_now();
+    cKF_Joint_R_c* joints = kf->skeleton->joint_table;
+    f32 p[3][3], b1[3], b2[3], sh[3], d_vec[3], pole[3], out[3], elbow[3];
+    f32 scale, l1, l2, d, a, h, k;
+    f32* tgt = Player_vr_ik.target[arm];
+
+    PlIK_mtx3(parent, p);
+    scale = sqrtf(p[0][0] * p[0][0] + p[1][0] * p[1][0] + p[2][0] * p[2][0]);
+    b1[0] = joints[joint_no + 1].translation.x;
+    b1[1] = joints[joint_no + 1].translation.y;
+    b1[2] = joints[joint_no + 1].translation.z;
+    PlIK_forearm(kf, arm, b2);
+    l1 = PlIK_len(b1) * scale;
+    l2 = PlIK_len(b2) * scale;
+    if (l1 < 1e-3f || l2 < 1e-3f) {
+        Player_vr_ik.mask &= ~(1 << arm);
+        return;
+    }
+
+    sh[0] = p[0][0] * trans->x + p[0][1] * trans->y + p[0][2] * trans->z + parent->xw;
+    sh[1] = p[1][0] * trans->x + p[1][1] * trans->y + p[1][2] * trans->z + parent->yw;
+    sh[2] = p[2][0] * trans->x + p[2][1] * trans->y + p[2][2] * trans->z + parent->zw;
+    d_vec[0] = tgt[0] - sh[0];
+    d_vec[1] = tgt[1] - sh[1];
+    d_vec[2] = tgt[2] - sh[2];
+    d = PlIK_len(d_vec);
+    Player_vr_ik.reach[arm] = l1 + l2;
+    Player_vr_ik.dist[arm] = d;
+    if (!PlIK_norm(d_vec)) {
+        Player_vr_ik.mask &= ~(1 << arm);
+        return;
+    }
+    /* out of reach: aim straight at it; too close: keep a little bend */
+    if (d > (l1 + l2) * 0.999f) d = (l1 + l2) * 0.999f;
+    if (d < fabsf(l1 - l2) + 0.05f * (l1 + l2)) d = fabsf(l1 - l2) + 0.05f * (l1 + l2);
+    tgt[0] = sh[0] + d_vec[0] * d;
+    tgt[1] = sh[1] + d_vec[1] * d;
+    tgt[2] = sh[2] + d_vec[2] * d;
+
+    /* elbow hangs down and a little outward from the chest */
+    out[0] = sh[0] - Player_vr_ik.chest[0];
+    out[1] = 0.0f;
+    out[2] = sh[2] - Player_vr_ik.chest[2];
+    if (!PlIK_norm(out)) {
+        out[0] = out[2] = 0.0f;
+    }
+    pole[0] = out[0] * 0.5f;
+    pole[1] = -1.0f;
+    pole[2] = out[2] * 0.5f;
+    k = pole[0] * d_vec[0] + pole[1] * d_vec[1] + pole[2] * d_vec[2];
+    pole[0] -= d_vec[0] * k;
+    pole[1] -= d_vec[1] * k;
+    pole[2] -= d_vec[2] * k;
+    if (!PlIK_norm(pole)) {
+        pole[0] = out[0]; pole[1] = 0.0f; pole[2] = out[2];
+    }
+    a = (l1 * l1 - l2 * l2 + d * d) / (2.0f * d);
+    h = l1 * l1 - a * a;
+    h = h > 0.0f ? sqrtf(h) : 0.0f;
+    elbow[0] = sh[0] + d_vec[0] * a + pole[0] * h;
+    elbow[1] = sh[1] + d_vec[1] * a + pole[1] * h;
+    elbow[2] = sh[2] + d_vec[2] * a + pole[2] * h;
+    memcpy(Player_vr_ik.elbow[arm], elbow, sizeof(elbow));
+    Player_vr_ik.solved |= 1 << arm;
+
+    PlIK_aim_joint(rot, trans, b1, elbow);
+}
+
+static void PlIK_arm_lower(cKF_SkeletonInfo_R_c* kf, int arm, s_xyz* rot, xyz_t* trans) {
+    f32 b2[3];
+
+    PlIK_forearm(kf, arm, b2);
+    PlIK_aim_joint(rot, trans, b2, Player_vr_ik.target[arm]);
+}
+
+/* VR first person with arm IK: draw the body (not the head) and bend the arms
+ * toward the controllers. */
+static int Player_actor_draw_Before_FirstPersonIK(GAME* game, cKF_SkeletonInfo_R_c* kf, int joint_no, Gfx** gfx_pp,
+                                                  u8* work_flag, void* arg, s_xyz* rot, xyz_t* pos) {
+    int keep_chain = Player_actor_draw_Before(game, kf, joint_no, gfx_pp, work_flag, arg, rot, pos);
+
+    switch (joint_no) {
+        case mPlayer_JOINT_LARM_BASE: /* current matrix = chest */
+            Matrix_Position_Zero((xyz_t*)Player_vr_ik.chest);
+            break;
+        case mPlayer_JOINT_LARM1:
+            Matrix_Position(pos, (xyz_t*)Player_vr_ik.shoulder[0]);
+            Player_vr_ik.shoulder_seen |= 1;
+            if (Player_vr_ik.mask & 1) PlIK_arm_upper(kf, 0, joint_no, rot, pos);
+            break;
+        case mPlayer_JOINT_LARM2:
+            if (Player_vr_ik.mask & 1) PlIK_arm_lower(kf, 0, rot, pos);
+            break;
+        case mPlayer_JOINT_RARM1:
+            Matrix_Position(pos, (xyz_t*)Player_vr_ik.shoulder[1]);
+            Player_vr_ik.shoulder_seen |= 2;
+            if (Player_vr_ik.mask & 2) PlIK_arm_upper(kf, 1, joint_no, rot, pos);
+            break;
+        case mPlayer_JOINT_RARM2:
+            if (Player_vr_ik.mask & 2) PlIK_arm_lower(kf, 1, rot, pos);
+            break;
+        case mPlayer_JOINT_HEAD:
+            Matrix_Position(pos, (xyz_t*)Player_vr_ik.head_joint);
+            *gfx_pp = NULL; /* the camera is inside the head */
+            break;
+        case mPlayer_JOINT_HEAD_BASE:
+        case mPlayer_JOINT_MOUTH_BASE:
+        case mPlayer_JOINT_MOUTH:
+        case mPlayer_JOINT_FEEL:
+            *gfx_pp = NULL; /* the camera is inside the head */
+            break;
+        default:
+            break;
+    }
+    return keep_chain;
+}
+
+/* Arm reach of the model (upper arm + forearm to the hand point), model units */
+static f32 PlIK_model_reach(cKF_SkeletonInfo_R_c* kf) {
+    cKF_Joint_R_c* j = kf->skeleton->joint_table;
+    f32 upper[3], fore[3];
+
+    upper[0] = j[mPlayer_JOINT_LARM2].translation.x;
+    upper[1] = j[mPlayer_JOINT_LARM2].translation.y;
+    upper[2] = j[mPlayer_JOINT_LARM2].translation.z;
+    PlIK_forearm(kf, 1, fore);
+    return PlIK_len(upper) + PlIK_len(fore);
+}
+
+/* Load the body transform for the IK draw: rotated to the body yaw, scaled so
+ * the arms match a person's reach, shoulders placed under the headset (from
+ * where the last draw measured them in model space). Returns FALSE to keep
+ * the actor's own transform (no head pose yet). */
+static int PlIK_load_body_matrix(ACTOR* actorx, cKF_SkeletonInfo_R_c* kf) {
+    f32 head[3], ws, reach, k, sc, fwd_x, fwd_z, yaw;
+    f32 shoulder_y = 0.0f;
+    f32 lin[3][3];
+    xyz_t offset;
+    xyz_t local;
+    MtxF* m;
+
+    ws = pc_vr_world_scale();
+    if (!pc_vr_head_world(head) || !(ws > 0.0001f) || !(actorx->scale.x > 0.0f)) {
+        return FALSE;
+    }
+
+    /* yaw: the body faces exactly where the headset looks (snap/smooth
+     * turning plus head yaw), every frame, so it never lags the view */
+    yaw = (f32)(u16)pc_fp_camera_yaw();
+    Player_vr_ik.body_yaw = yaw;
+    Player_vr_ik.body_yaw_valid = TRUE;
+
+    reach = PlIK_model_reach(kf);
+    k = (reach > 1.0f) ? (PLIK_ARM_REACH_M / ws) / (reach * actorx->scale.x) : 1.0f;
+    if (k < 0.5f) k = 0.5f;
+    if (k > 4.0f) k = 4.0f;
+    sc = actorx->scale.x * k;
+
+    Matrix_translate(0.0f, 0.0f, 0.0f, MTX_LOAD);
+    Matrix_RotateY((s16)(int)Player_vr_ik.body_yaw, MTX_MULT);
+    Matrix_scale(sc, sc, sc, MTX_MULT);
+    m = get_Matrix_now();
+
+    if (Player_vr_ik.have_local) {
+        /* forward = (sin yaw, 0, cos yaw) */
+        fwd_x = sin_s((s16)(int)Player_vr_ik.body_yaw);
+        fwd_z = cos_s((s16)(int)Player_vr_ik.body_yaw);
+        local.x = Player_vr_ik.shoulder_local[0];
+        local.y = Player_vr_ik.shoulder_local[1];
+        local.z = Player_vr_ik.shoulder_local[2];
+        Matrix_Position(&local, &offset);
+        /* original proportions, feet on the ground; shoulders centred under
+         * the headset, a little behind the eyes */
+        m->xw = head[0] - fwd_x * (PLIK_SHOULDER_BACK_M / ws) - offset.x;
+        m->yw = actorx->world.position.y;
+        m->zw = head[2] - fwd_z * (PLIK_SHOULDER_BACK_M / ws) - offset.z;
+        shoulder_y = m->yw + offset.y;
+        /* the camera goes to the model's head: a person's eyes are about
+         * PLIK_SHOULDER_DROP_M above the shoulders */
+        pc_fp_set_body_eye_height(shoulder_y - actorx->world.position.y + PLIK_SHOULDER_DROP_M / ws);
+    } else {
+        /* first draw: stand on the ground to measure the shoulders */
+        m->xw = actorx->world.position.x;
+        m->yw = actorx->world.position.y;
+        m->zw = actorx->world.position.z;
+    }
+
+    PlIK_mtx3(m, lin);
+    if (!PlIK_inverse(lin, Player_vr_ik.root_inv)) {
+        return FALSE;
+    }
+    Player_vr_ik.root_t[0] = m->xw;
+    Player_vr_ik.root_t[1] = m->yw;
+    Player_vr_ik.root_t[2] = m->zw;
+    Player_vr_ik.ground_y = actorx->world.position.y;
+    Player_vr_ik.fitted = Player_vr_ik.have_local;
+    if (!Player_vr_ik.logged && Player_vr_ik.have_local) {
+        Player_vr_ik.logged = 1;
+        printf("[VRIK] body scale x%.2f: arm reach %.0f model units -> %.1f game units (%.2f m); "
+               "headset %.1f above the ground, shoulders %.2f m below it\n",
+               k, reach, reach * sc, reach * sc * ws, head[1] - actorx->world.position.y,
+               (head[1] - shoulder_y) * ws);
+    }
+    return TRUE;
+}
+
+/* After the IK draw: remember where the shoulders are in model space. */
+static void PlIK_measure_shoulders(void) {
+    f32 mid[3];
+    int i;
+
+    if (Player_vr_ik.shoulder_seen != 3) {
+        return;
+    }
+    for (i = 0; i < 3; i++) {
+        mid[i] = (Player_vr_ik.shoulder[0][i] + Player_vr_ik.shoulder[1][i]) * 0.5f - Player_vr_ik.root_t[i];
+    }
+    PlIK_apply(Player_vr_ik.root_inv, mid, Player_vr_ik.shoulder_local);
+    Player_vr_ik.have_local = TRUE;
+}
 #endif
 
 static int Player_actor_draw_Before(GAME* game, cKF_SkeletonInfo_R_c* kf, int joint_no, Gfx** gfx_pp, u8* work_flag,
@@ -335,9 +757,92 @@ static void Player_actor_draw_Normal(ACTOR* actorx, GAME* game) {
     }
 
 #ifdef TARGET_PC
-    cKF_Si3_draw_R_SV(game, kf, mtx,
-                      pc_fp_hide_player() ? &Player_actor_draw_Before_FirstPerson : &Player_actor_draw_Before,
-                      &Player_actor_draw_After, player);
+    {
+        int arm_ik = FALSE;
+
+        if (pc_fp_hide_player()) {
+            Player_vr_ik.mask = pc_vr_arm_ik_targets(Player_vr_ik.target);
+            arm_ik = Player_vr_ik.mask != 0;
+        }
+        if (arm_ik) {
+            /* A body of human proportions under the headset, facing where the
+             * player looks, arms bent to the controllers. */
+            Matrix_push();
+            Player_vr_ik.shoulder_seen = 0;
+            Player_vr_ik.solved = 0;
+            Player_vr_ik.fitted = FALSE;
+            if (!PlIK_load_body_matrix(actorx, kf)) {
+                Matrix_RotateY((s16)(pc_fp_camera_yaw() - actorx->shape_info.rotation.y), MTX_MULT);
+            }
+            cKF_Si3_draw_R_SV(game, kf, mtx, &Player_actor_draw_Before_FirstPersonIK, &Player_actor_draw_After,
+                              player);
+            PlIK_measure_shoulders();
+            Matrix_pull();
+            {
+                /* Diagnostics, every 2 s: for each arm, whether its controller
+                 * is tracked and was solved, controller distance vs arm reach,
+                 * and how far the drawn hand ended from the (clamped) target. */
+                static int diag_frames;
+
+                if (++diag_frames >= 144) {
+                    const xyz_t* hand[2];
+                    f32 err[2];
+                    int a;
+
+                    diag_frames = 0;
+                    hand[0] = &player->left_hand_pos;
+                    hand[1] = &player->right_hand_pos;
+                    for (a = 0; a < 2; a++) {
+                        f32 e[3];
+
+                        e[0] = hand[a]->x - Player_vr_ik.target[a][0];
+                        e[1] = hand[a]->y - Player_vr_ik.target[a][1];
+                        e[2] = hand[a]->z - Player_vr_ik.target[a][2];
+                        err[a] = PlIK_len(e);
+                    }
+                    {
+                        /* model-space x of each shoulder: the character's
+                         * left side is +x (it faces +z) */
+                        f32 side[2][3];
+
+                        for (a = 0; a < 2; a++) {
+                            f32 d[3];
+
+                            d[0] = Player_vr_ik.shoulder[a][0] - Player_vr_ik.root_t[0];
+                            d[1] = Player_vr_ik.shoulder[a][1] - Player_vr_ik.root_t[1];
+                            d[2] = Player_vr_ik.shoulder[a][2] - Player_vr_ik.root_t[2];
+                            PlIK_apply(Player_vr_ik.root_inv, d, side[a]);
+                        }
+                        printf("[VRIK] left: tracked=%d solved=%d dist=%.1f reach=%.1f hand-off=%.1f x=%.0f | "
+                               "right: tracked=%d solved=%d dist=%.1f reach=%.1f hand-off=%.1f x=%.0f\n",
+                               (Player_vr_ik.mask & 1) != 0, (Player_vr_ik.solved & 1) != 0,
+                               Player_vr_ik.dist[0], Player_vr_ik.reach[0], err[0], side[0][0],
+                               (Player_vr_ik.mask & 2) != 0, (Player_vr_ik.solved & 2) != 0,
+                               Player_vr_ik.dist[1], Player_vr_ik.reach[1], err[1], side[1][0]);
+                        {
+                            /* where the headset sits relative to the model's
+                             * head joint, metres: forward along the body, up */
+                            f32 eye[3], ws = pc_vr_world_scale();
+                            f32 fx = sin_s((s16)(int)Player_vr_ik.body_yaw);
+                            f32 fz = cos_s((s16)(int)Player_vr_ik.body_yaw);
+
+                            if (pc_vr_head_world(eye) && ws > 0.0001f) {
+                                printf("[VRIK] eye vs head joint: forward %.2f m, up %.2f m\n",
+                                       ((eye[0] - Player_vr_ik.head_joint[0]) * fx +
+                                        (eye[2] - Player_vr_ik.head_joint[2]) * fz) * ws,
+                                       (eye[1] - Player_vr_ik.head_joint[1]) * ws);
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            Player_vr_ik.body_yaw_valid = FALSE;
+            cKF_Si3_draw_R_SV(game, kf, mtx,
+                              pc_fp_hide_player() ? &Player_actor_draw_Before_FirstPerson : &Player_actor_draw_Before,
+                              &Player_actor_draw_After, player);
+        }
+    }
 #else
     cKF_Si3_draw_R_SV(game, kf, mtx, &Player_actor_draw_Before, &Player_actor_draw_After, player);
 #endif

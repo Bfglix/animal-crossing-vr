@@ -1880,7 +1880,9 @@ static u32 Cmd_Jmp()
  */
 static u32 Cmd_JmpF()
 {
-	Cmd_CallF();
+	/* The original fell off the end, returning Cmd_CallF's r3. In C++ a missing return is
+	   undefined behaviour and clang drops the epilogue, so return the value explicitly. */
+	return Cmd_CallF();
 }
 
 /*

@@ -322,6 +322,10 @@ extern void cKF_Si3_draw_R_SV_solid(GAME* game, cKF_SkeletonInfo_R_c* keyframe, 
                                     cKF_pipeline_reset_proc pipeline_reset);
 extern int cKF_shell_wanted(void);
 extern int g_ckf_shell_pass;
+/* VR solid trees (pc_tree3d.c_inc): while set, every joint mesh is drawn
+ * as the solid version of its flat card. */
+extern int g_ckf_tree3d;
+extern Gfx* pc_tree3d_mesh(Gfx* card, Gfx* mat, int solid_ok);
 /* Measured centre for plain-DL fixtures (museum, police box): combined
  * AABB of the lists, cached by dls[0]. Returns 1 when a shell may draw. */
 extern int pc_solid_shell_measure_dls(Gfx* const* dls, int count, f32* out_centre);

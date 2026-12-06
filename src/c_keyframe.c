@@ -803,6 +803,8 @@ static cKF_SkeletonInfo_R_c* g_ckf_house_back_owner;
 
 int   g_ckf_shell_pass  = 0;
 float g_ckf_shell_scale = 0.97f;
+int g_ckf_tree3d = 0;
+#include "pc_tree3d.c_inc"
 /* AABB mid minus root translation (parent frame). Stored relative so an
  * animated root translation can never stale it; the live root trans is
  * re-added at draw time. */
@@ -1305,6 +1307,11 @@ extern void cKF_Si3_draw_SV_R_child(GAME* game, cKF_SkeletonInfo_R_c* keyframe, 
                 draw_m = pc_post_office_light_for_back(draw_m);
             }
 #endif
+#ifdef TARGET_PC
+            if (g_ckf_tree3d && !g_ckf_shell_pass) {
+                draw_m = pc_tree3d_mesh(draw_m, NULL, TRUE);
+            }
+#endif
             _Matrix_to_Mtx(*mtxpp);
             if (joint_f & cKF_JOINT_FLAG_DISP_XLU) {
                 // Joint translated & drawn in XLU display list
@@ -1316,6 +1323,7 @@ extern void cKF_Si3_draw_SV_R_child(GAME* game, cKF_SkeletonInfo_R_c* keyframe, 
                 gSPDisplayList(NOW_POLY_OPA_DISP++, draw_m);
             }
             mtxpp[0]++;
+
         } else if (joint_m != NULL) {
             // Joint has a rendered model but the prerender callback chose not to render it
             // so we apply the translation still

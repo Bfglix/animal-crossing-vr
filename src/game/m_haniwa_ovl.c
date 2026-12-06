@@ -241,6 +241,13 @@ static void mHW_haniwa_ovl_move(Submenu* submenu) {
     menu_info->pre_move_func(submenu);
     (*ovl_move_proc[menu_info->proc_status])(submenu, menu_info);
 
+    /* Closing the menu (mHW_move_End -> mSM_return_func) runs every overlay destructor,
+       which sets haniwa_ovl and tag_ovl to NULL. The GameCube read address 0 without
+       faulting; on Android it is a SIGSEGV, so stop once this overlay is gone. */
+    if (submenu->overlay->haniwa_ovl == NULL) {
+        return;
+    }
+
     mHW_make_message(submenu, menu_info);
 
     switch (menu_info->proc_status) {

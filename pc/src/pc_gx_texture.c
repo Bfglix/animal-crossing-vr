@@ -35,7 +35,47 @@ typedef struct {
     u32 wrap_t;
     u32 min_filter;
     u8 external;     /* owned by texture pack, don't delete on eviction */
+    u8 hq;           /* upscaled 4x with mipmaps (VR tree textures) */
 } TexCacheEntry;
+
+#ifdef PC_ENHANCEMENTS
+/* Tree textures the VR tree code converted (src/pc_tree3d.c_inc) are drawn
+ * upscaled 4x with Scale2x twice: a pixel-art scaler that smooths stepped
+ * diagonals and cut-out edges without blurring. Two mipmap levels bring it
+ * back to the original size in the distance, so far trees do not shimmer
+ * more than before. */
+extern int pc_tree3d_hq_texture(const void* image);
+#define PC_TEX_HQ_MAX 128 /* largest side upscaled */
+
+static void pc_tex_scale2x(const u32* src, u32* dst, int w, int h) {
+    for (int y = 0; y < h; y++) {
+        const u32* row = src + y * w;
+        const u32* up = src + (y > 0 ? y - 1 : y) * w;
+        const u32* dn = src + (y + 1 < h ? y + 1 : y) * w;
+        u32* o0 = dst + (y * 2) * (w * 2);
+        u32* o1 = o0 + w * 2;
+
+        for (int x = 0; x < w; x++) {
+            u32 p = row[x], a = up[x], d = dn[x];
+            u32 c = row[x > 0 ? x - 1 : x], b = row[x + 1 < w ? x + 1 : x];
+
+            o0[x * 2] = (c == a && c != d && a != b) ? a : p;
+            o0[x * 2 + 1] = (a == b && a != c && b != d) ? b : p;
+            o1[x * 2] = (d == c && d != b && c != a) ? c : p;
+            o1[x * 2 + 1] = (b == d && b != a && d != c) ? d : p;
+        }
+    }
+}
+#endif
+
+/* Sampler filter for a texture: upscaled ones blend their mipmap levels. */
+static void pc_tex_apply_filter(int hq, u32 filter_mode) {
+    GLenum mag = filter_mode ? GL_LINEAR : GL_NEAREST;
+    GLenum min = hq ? (filter_mode ? GL_LINEAR_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_NEAREST) : mag;
+
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, min);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, mag);
+}
 
 /* Bits-per-pixel for each GC texture format (8 for unknown as safe default) */
 static int gc_format_bpp(u32 format) {
@@ -146,6 +186,7 @@ static TexCacheEntry* tex_cache_insert(u32 data_ptr, int w, int h, u32 fmt, u32 
     e->wrap_t = 0xFFFFFFFF;
     e->min_filter = 0xFFFFFFFF;
     e->external = 0;
+    e->hq = 0;
     return e;
 }
 
@@ -681,9 +722,7 @@ static void pc_gx_load_tex_obj_impl(void* obj, u32 id) {
             cached->wrap_t = wrap_t;
         }
         if (cached->min_filter != filter_mode) {
-            GLenum gl_filter = filter_mode ? GL_LINEAR : GL_NEAREST;
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, gl_filter);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, gl_filter);
+            pc_tex_apply_filter(cached->hq, filter_mode);
             cached->min_filter = filter_mode;
         }
 
@@ -753,6 +792,7 @@ static void pc_gx_load_tex_obj_impl(void* obj, u32 id) {
     }
 
     GLuint tex;
+    int hq = 0;
     glGenTextures(1, &tex);
     glBindTexture(GL_TEXTURE_2D, tex);
     pc_profiler_add_count_texture_bind();
@@ -778,9 +818,32 @@ static void pc_gx_load_tex_obj_impl(void* obj, u32 id) {
             }
 
             decode_gc_texture(image_ptr, rgba, width, height, format, palette);
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0,
-                         GL_RGBA, GL_UNSIGNED_BYTE, rgba);
-            PC_GL_CHECK("glTexImage2D");
+#ifdef PC_ENHANCEMENTS
+            if (width <= PC_TEX_HQ_MAX && height <= PC_TEX_HQ_MAX && pc_tree3d_hq_texture(image_ptr)) {
+                u8* x2 = (u8*)malloc(width * height * 4 * 4);
+                u8* x4 = (u8*)malloc(width * height * 4 * 16);
+
+                if (x2 && x4) {
+                    pc_tex_scale2x((const u32*)rgba, (u32*)x2, width, height);
+                    pc_tex_scale2x((const u32*)x2, (u32*)x4, width * 2, height * 2);
+                    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width * 4, height * 4, 0,
+                                 GL_RGBA, GL_UNSIGNED_BYTE, x4);
+                    PC_GL_CHECK("glTexImage2D (4x)");
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 2);
+                    glGenerateMipmap(GL_TEXTURE_2D);
+                    hq = 1;
+                }
+                free(x2);
+                free(x4);
+            }
+            if (!hq)
+#endif
+            {
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0,
+                             GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+                PC_GL_CHECK("glTexImage2D");
+            }
             free(rgba);
         } else {
             u8 white[4] = {255, 255, 255, 255};
@@ -791,11 +854,7 @@ static void pc_gx_load_tex_obj_impl(void* obj, u32 id) {
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, white);
     }
 
-    {
-        GLenum gl_filter = filter_mode ? GL_LINEAR : GL_NEAREST;
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, gl_filter);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, gl_filter);
-    }
+    pc_tex_apply_filter(hq, filter_mode);
 
     {
         GLenum gl_ws = (wrap_s == 2) ? GL_MIRRORED_REPEAT :
@@ -812,6 +871,7 @@ static void pc_gx_load_tex_obj_impl(void* obj, u32 id) {
     entry->wrap_s = wrap_s;
     entry->wrap_t = wrap_t;
     entry->min_filter = filter_mode;
+    entry->hq = (u8)hq;
 
     o[TEXOBJ_GL_TEX] = tex;
     g_gx.gl_textures[id] = tex;

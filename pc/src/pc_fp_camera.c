@@ -142,8 +142,10 @@ void pc_fp_set_active(int active) {
 int pc_fp_view_is_active(void) {
     /* The PC pause menu freezes game logic (no Camera2_SetView stamping) but
      * not drawing — freeze the answer too, or the player model pops visible
-     * inside the frozen first-person view two frames after pausing. */
-    if (!g_pc_paused) {
+     * inside the frozen first-person view two frames after pausing.
+     * Same for a game menu in VR: the world keeps drawing in stereo around
+     * the menu panel while the camera is not updated. */
+    if (!g_pc_paused && !pc_vr_flat_scene_active()) {
         s_last_active = (u32)(pc_frame_counter - s_active_stamp) <= 1u;
     }
     return g_pc_fp_mode && s_last_active;
@@ -151,6 +153,29 @@ int pc_fp_view_is_active(void) {
 
 int pc_fp_hide_player(void) {
     return pc_fp_view_is_active();
+}
+
+static float s_body_eye_h;
+static u32 s_body_eye_stamp = (u32)-1000;
+
+void pc_fp_set_body_eye_height(float h) {
+    if (!(h > 1.0f) || h > 200.0f) return;
+    /* follow slowly so the walk cycle doesn't bob the view */
+    if ((u32)(pc_frame_counter - s_body_eye_stamp) > 2u) s_body_eye_h = h;
+    else s_body_eye_h += (h - s_body_eye_h) * 0.02f;
+    s_body_eye_stamp = pc_frame_counter;
+}
+
+/* Eye height above the player's feet: the IK body's head while it is drawn
+ * in VR, the fp_eye_height setting otherwise. */
+static float pc_fp_eye_height(void) {
+    if (pc_vr_active() && (u32)(pc_frame_counter - s_body_eye_stamp) <= 2u) return s_body_eye_h;
+    return (float)g_pc_settings.fp_eye_height;
+}
+
+s16 pc_fp_body_yaw(void) {
+    /* The view's anchor direction (snap/smooth turning), without head yaw. */
+    return (s16)(u16)((int)s_yaw & 0xFFFF);
 }
 
 s16 pc_fp_camera_yaw(void) {
@@ -206,7 +231,7 @@ void pc_fp_frame(float dt) {
 }
 
 void pc_fp_face_point(const float player_pos[3], float target_x, float target_y, float target_z) {
-    float eye_y = player_pos[1] + (float)g_pc_settings.fp_eye_height;
+    float eye_y = player_pos[1] + pc_fp_eye_height();
     float dx = target_x - player_pos[0];
     float dz = target_z - player_pos[2];
     float hd = sqrtf(dx * dx + dz * dz);
@@ -235,7 +260,7 @@ void pc_fp_view(const float player_pos[3], float eye[3], float at[3], float up[3
     const float fz = cosf(th) * cp;
 
     eye[0] = player_pos[0];
-    eye[1] = player_pos[1] + (float)g_pc_settings.fp_eye_height;
+    eye[1] = player_pos[1] + pc_fp_eye_height();
     eye[2] = player_pos[2];
 
     at[0] = eye[0] + fx * 100.0f;

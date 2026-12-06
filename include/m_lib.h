@@ -43,7 +43,11 @@ extern "C" {
 #define SHORTANGLE2RAD(sangle) ((F_PI / 32768.0f) * ((f32)(sangle)))
 
 /* degrees -> short angle */
-#define DEG2SHORT_ANGLE(deg) ((s16)((deg) * (65536.0f / 360.0f)))
+/* Convert through int: a float outside s16 range (180 deg = 32768, 270 deg = 49152) cast
+   straight to s16 is undefined behaviour, and clang deletes the code after it (eTM_ct,
+   eMK_ct and mfish_get_flow_vec fell through into the next function). Via int the value
+   wraps to the same s16 the GameCube produced: 180 deg -> -32768. */
+#define DEG2SHORT_ANGLE(deg) ((s16)(int)((deg) * (65536.0f / 360.0f)))
 #define DEG2SHORT_ANGLE2(deg) ((int)((deg) * (65536.0f / 360.0f)))
 #define DEG2SHORT_ANGLE3(deg) ((deg) * (65536.0f / 360.0f))
 

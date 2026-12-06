@@ -1370,6 +1370,16 @@ extern "C" void pc_vr_merge_pad(unsigned short* buttons,
 
 /* Tool anchor for the item draw: row-major 3x4 (MtxF top rows), game-world
  * units. Returns 0 when the animated hand should be used instead. */
+extern "C" int pc_vr_head_world(float out[3]) {
+    (void)out;
+    return 0;
+}
+
+extern "C" int pc_vr_arm_ik_targets(float out[2][3]) {
+    (void)out;
+    return 0; /* desktop VR: no grip poses here yet */
+}
+
 extern "C" int pc_vr_hand_tool_mtx(float out[12]) {
     if (!s_vr.active || !s_vr.hand_valid || !g_pc_settings.vr_tool_on_hand)
         return 0;

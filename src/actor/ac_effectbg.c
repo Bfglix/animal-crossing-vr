@@ -1038,6 +1038,12 @@ static int EffectBG_object_after_display(GAME* game, cKF_SkeletonInfo_R_c* keyfr
 
 static void EffectBG_object_draw(EffectBg_c* efbg, GAME* game) {
     Mtx* mtx;
+#ifdef TARGET_PC
+    /* VR: the shaking or falling tree is a flat card like the standing one;
+     * each joint draws the solid version of its card (pc_tree3d.c_inc). */
+    extern int pc_vr_active(void);
+    g_ckf_tree3d = pc_vr_active();
+#endif
 
     _texture_z_light_fog_prim(game->graph);
     _texture_z_light_fog_prim_xlu(game->graph);
@@ -1078,6 +1084,9 @@ static void EffectBG_object_draw(EffectBg_c* efbg, GAME* game) {
     }
 
     CLOSE_DISP(game->graph);
+#ifdef TARGET_PC
+    g_ckf_tree3d = 0;
+#endif
 }
 
 static void Effectbg_actor_draw(ACTOR* actorx, GAME* game) {

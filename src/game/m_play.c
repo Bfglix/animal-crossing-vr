@@ -42,6 +42,7 @@
 #ifdef TARGET_PC
 #include "pc_diag.h"
 #include "pc_platform.h"
+extern int pc_vr_active(void);
 #endif
 
 #define Game_play_HYRAL_SIZE 0x3E800 // 256,000 bytes
@@ -705,6 +706,9 @@ static int makeBumpTexture(GAME_PLAY* play, GRAPH* graph1, GRAPH* graph2) {
          * transitions (wipes, fades) so they fill the entire screen.
          * See pc_platform.h for how the marker/flag mechanism works. */
         gDPNoOpTag(polydisp++, PC_NOOP_WIDESCREEN_STRETCH);
+        /* VR: the wipe (black mask with a hole) and the fades cover the whole
+         * view, head-locked, instead of sitting on the floating UI panel. */
+        gDPNoOpTag(polydisp++, PC_NOOP_VR_SCREEN_BEGIN);
 #endif
 
         if (play->fb_wipe_mode == WIPE_MODE_MOVE) {
@@ -724,6 +728,9 @@ static int makeBumpTexture(GAME_PLAY* play, GRAPH* graph1, GRAPH* graph2) {
 
         fbdemo_fade_draw(&play->color_fade, &polydisp);
         fade_rgba8888_draw(&polydisp, play->fade_color_value.rgba8888);
+#ifdef TARGET_PC
+        gDPNoOpTag(polydisp++, PC_NOOP_VR_SCREEN_END);
+#endif
 
         gSPEndDisplayList(polydisp++);
 
@@ -750,6 +757,9 @@ static int makeBumpTexture(GAME_PLAY* play, GRAPH* graph1, GRAPH* graph2) {
         poly = NOW_POLY_OPA_DISP;
 
 #ifdef TARGET_PC
+        /* VR: the menu's own windows float over the live stereo world, which
+         * keeps rendering below; no snapshot of the screen behind them. */
+        if (!pc_vr_active()) {
         /* The prerendered background is a fullscreen textured rect that goes
          * through ortho projection — enable stretch so it fills widescreen. */
         gDPNoOpTag(poly++, PC_NOOP_WIDESCREEN_STRETCH);
@@ -770,7 +780,12 @@ static int makeBumpTexture(GAME_PLAY* play, GRAPH* graph1, GRAPH* graph2) {
 #endif
 
         SET_POLY_OPA_DISP(rect_disp);
+#ifdef TARGET_PC
+            return 1;
+        }
+#else
         return 1;
+#endif
     }
 
     if ((GETREG(HREG, 80) != 10) || (GETREG(HREG, 85) != 0)) {
@@ -778,6 +793,10 @@ static int makeBumpTexture(GAME_PLAY* play, GRAPH* graph1, GRAPH* graph2) {
         Actor_info_draw_actor(play, &play->actor_info);
         PC_DIAG(3, "makeBumpTexture: Actor draw done, Camera2...\n");
         Camera2_draw(play);
+#ifdef TARGET_PC
+        /* VR with a menu open: any dialogue is already in the snapshot */
+        if (play->submenu.mode != mSM_MODE_PRERENDER_DONE)
+#endif
         mMsg_Draw((GAME*)play);
     }
 
@@ -848,7 +867,25 @@ static void Game_play_draw(GAME_PLAY* play) {
             PC_DIAG(3, "Game_play_draw: bump done, drawing\n");
             watch_my_step_draw(play);
             banti_draw(play);
+#ifdef TARGET_PC
+            {
+                GRAPH* g = play->game.graph;
+                OPEN_DISP(g);
+                gDPNoOpTag(NEXT_POLY_OPA_DISP, PC_NOOP_VR_MENU_BEGIN);
+                gDPNoOpTag(NEXT_POLY_XLU_DISP, PC_NOOP_VR_MENU_BEGIN);
+                CLOSE_DISP(g);
+            }
+#endif
             mSM_submenu_draw(&play->submenu, (GAME*)play);
+#ifdef TARGET_PC
+            {
+                GRAPH* g = play->game.graph;
+                OPEN_DISP(g);
+                gDPNoOpTag(NEXT_POLY_OPA_DISP, PC_NOOP_VR_MENU_END);
+                gDPNoOpTag(NEXT_POLY_XLU_DISP, PC_NOOP_VR_MENU_END);
+                CLOSE_DISP(g);
+            }
+#endif
         }
     }
     if (zurumode_flag != 0) {

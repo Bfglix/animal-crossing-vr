@@ -19,7 +19,7 @@ typedef struct {
     int disable_shop_visitor_req; /* 0=normal (Nookington's needs a foreign-town shopper), 1=skip requirement */
     int borderless_acres; /* 0=original acre transitions (faster, draws less), 1=continuous camera/movement */
     int nes_aspect;       /* NES emulator aspect: 0=fullscreen stretch, 1=4:3 pillarbox (default) */
-    int master_volume;    /* Applied at the PC audio output, 0-100 (default 100) */
+    int master_volume;    /* Applied at the PC audio output, 0-100 (default 75) */
     int stick_deadzone;   /* Gamepad main stick deadzone, percent 0-40 (default 12) */
     int cstick_deadzone;  /* Gamepad C-stick deadzone, percent 0-40 (default 12) */
     int vr_mode;          /* 0=off, 1=auto (VR when headset present), 2=force on */
@@ -38,7 +38,11 @@ typedef struct {
     int vr_motion_swing;  /* VR FP: swinging the right controller triggers the tool (default 1) */
     int vr_tool_on_hand;  /* VR FP: render the held tool at the real controller pose (default 1) */
     int vr_tool_pitch;    /* tool-on-hand pitch adjustment, degrees (default 0) */
+    int vr_arm_ik;        /* VR FP: show the body and bend its arms to the controllers, live toggle (default 1) */
     int vr_empty_hands;   /* VR FP: floating hands at empty controllers, live toggle (default 0) */
+    int vr_tree_lod;      /* VR trees: full-detail radius in tiles, the cheaper trunk beyond, live
+                           * (0 = every tree cheap, 99 = every tree full detail, default 5) */
+    int vr_intro_seat_view;   /* VR intro train: 1 = sit on the added back seat facing Rover (default), 0 = held train camera */
 } PCSettings;
 
 extern PCSettings g_pc_settings;

@@ -38,7 +38,10 @@ PCSettings g_pc_settings = {
     .vr_motion_swing = 1,
     .vr_tool_on_hand = 1,
     .vr_tool_pitch = 0,
+    .vr_arm_ik = 1,
     .vr_empty_hands = 0,
+    .vr_tree_lod = 5,
+    .vr_intro_seat_view = 1,
 };
 
 static const char* SETTINGS_FILE = "settings.ini";
@@ -145,8 +148,17 @@ static const char* DEFAULT_SETTINGS =
     "# Tool-on-hand pitch adjustment in degrees (-90..90, restart to apply)\n"
     "vr_tool_pitch = 0\n"
     "\n"
+    "# VR first person: show your body and bend its arms to the controllers (0/1, no restart)\n"
+    "vr_arm_ik = 1\n"
     "# VR first person: show floating hands at empty controllers (0/1, no restart)\n"
-    "vr_empty_hands = 0\n";
+    "vr_empty_hands = 0\n"
+    "# VR trees: full detail (roots, ringed palms) within this many tiles, a cheaper\n"
+    "# solid trunk beyond (0 = every tree cheap, 99 = every tree full detail, no restart)\n"
+    "vr_tree_lod = 5\n"
+    "\n"
+    "# VR: in the opening train scene (name and date), sit on a seat facing Rover\n"
+    "# (1, default) or watch from the original train camera position (0)\n"
+    "vr_intro_seat_view = 1\n";
 
 static const char* skip_ws(const char* s) {
     while (*s == ' ' || *s == '\t') s++;
@@ -231,8 +243,14 @@ static void apply_setting(const char* key, const char* value) {
         if (val == 0 || val == 1) g_pc_settings.vr_tool_on_hand = val;
     } else if (strcmp(key, "vr_tool_pitch") == 0) {
         if (val >= -90 && val <= 90) g_pc_settings.vr_tool_pitch = val;
+    } else if (strcmp(key, "vr_arm_ik") == 0) {
+        if (val == 0 || val == 1) g_pc_settings.vr_arm_ik = val;
     } else if (strcmp(key, "vr_empty_hands") == 0) {
         if (val == 0 || val == 1) g_pc_settings.vr_empty_hands = val;
+    } else if (strcmp(key, "vr_tree_lod") == 0) {
+        if (val >= 0 && val <= 99) g_pc_settings.vr_tree_lod = val;
+    } else if (strcmp(key, "vr_intro_seat_view") == 0) {
+        if (val == 0 || val == 1) g_pc_settings.vr_intro_seat_view = val;
     }
 }
 
@@ -377,8 +395,17 @@ void pc_settings_save(void) {
     fprintf(f, "# Tool-on-hand pitch adjustment in degrees (-90..90, restart to apply)\n");
     fprintf(f, "vr_tool_pitch = %d\n", g_pc_settings.vr_tool_pitch);
     fprintf(f, "\n");
+    fprintf(f, "# VR first person: show your body and bend its arms to the controllers (0/1, no restart)\n");
+    fprintf(f, "vr_arm_ik = %d\n", g_pc_settings.vr_arm_ik);
     fprintf(f, "# VR first person: show floating hands at empty controllers (0/1, no restart)\n");
     fprintf(f, "vr_empty_hands = %d\n", g_pc_settings.vr_empty_hands);
+    fprintf(f, "# VR trees: full detail (roots, ringed palms) within this many tiles, a cheaper\n");
+    fprintf(f, "# solid trunk beyond (0 = every tree cheap, 99 = every tree full detail, no restart)\n");
+    fprintf(f, "vr_tree_lod = %d\n", g_pc_settings.vr_tree_lod);
+    fprintf(f, "\n");
+    fprintf(f, "# VR: in the opening train scene (name and date), sit on a seat facing Rover\n");
+    fprintf(f, "# (1, default) or watch from the original train camera position (0)\n");
+    fprintf(f, "vr_intro_seat_view = %d\n", g_pc_settings.vr_intro_seat_view);
     fclose(f);
     printf("[Settings] Saved %s\n", SETTINGS_FILE);
 }

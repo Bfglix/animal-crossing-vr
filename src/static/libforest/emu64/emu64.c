@@ -4471,6 +4471,10 @@ void emu64::dl_G_NOOP() {
                 g_pc_widescreen_stretch = 2; /* pillarbox mode for UI */
                 break;
             }
+            if (this->gfx.words.w1 >= PC_NOOP_VR_MENU_BEGIN && this->gfx.words.w1 <= PC_NOOP_VR_SCREEN_END) {
+                pc_gx_vr_marker(this->gfx.words.w1); /* VR draw phase, see pc_platform.h */
+                break;
+            }
 #endif
             if (this->gfx.words.w1 == 0) {
                 EMU64_LOG("gsDPNoOp(),");
@@ -4620,7 +4624,10 @@ void emu64::dl_G_MTX() {
 #ifdef TARGET_PC
                 /* The game's lookAt view was multiplied into the projection
                  * stack: this is the world->camera matrix VR anchors to. */
-                pc_vr_notify_game_view((const float*)this->position_mtx);
+                /* A menu's or a wipe's own camera is not the world view */
+                if (!pc_gx_vr_flat_phase()) {
+                    pc_vr_notify_game_view((const float*)this->position_mtx);
+                }
 #endif
             }
         } else { /* Modelview */

@@ -423,6 +423,19 @@ extern void mSM_submenu_move(Submenu* submenu) {
 }
 
 extern void mSM_submenu_draw(Submenu* submenu, GAME* game) {
+#ifdef TARGET_PC
+    {
+        /* VR diagnostics: is the open menu actually drawing? */
+        extern int pc_vr_active(void);
+        static int calls;
+        if (pc_vr_active() && submenu->mode >= mSM_MODE_PRERENDER_DONE && (calls++ % 144) == 0) {
+            printf("[VRMenu] draw mode=%d status=%d overlay=%d menu=%d\n", (int)submenu->mode,
+                   (int)submenu->process_status,
+                   SubmenuArea_visit == &SubmenuArea_dlftbl[mSM_DLF_SUBMENU_OVL],
+                   (int)submenu->current_menu_type);
+        }
+    }
+#endif
     if (submenu->mode >= mSM_MODE_PRERENDER_DONE && submenu->process_status == mSM_PROCESS_PLAY &&
         SubmenuArea_visit == &SubmenuArea_dlftbl[mSM_DLF_SUBMENU_OVL]) {
         (*submenu->draw_proc)(submenu, game);

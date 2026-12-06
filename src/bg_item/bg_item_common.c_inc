@@ -3049,6 +3049,26 @@ static int bIT_actor_pit_exit(mActor_name_t pit_fg_item, int ut_x, int ut_z, mAc
     return FALSE;
 }
 
+#ifdef TARGET_PC
+/* VR: trees and stumps are flat cards authored for the fixed overhead
+ * camera. Set while one is drawn: it draws the solid version of its card
+ * (pc_tree3d.c_inc, via c_keyframe.h). */
+#include "pc_settings.h"
+static int pc_bit_tree3d;
+/* Only trunks this close to the eye draw in full detail (roots, ringed
+ * palms); beyond, the cheaper solid trunk. The radius is the vr_tree_lod
+ * setting, in tiles (40 world units each): 0 every tree cheap, 99 every
+ * tree full detail. */
+#define PC_BIT_TILE 40.0f
+static xyz_t pc_bit_eye;
+
+static int pc_bit_is_tree_type(int type) {
+    return (type >= bIT_DRAW_TYPE_STUMP1 && type <= bIT_DRAW_TYPE_STUMP4) ||
+           (type >= bIT_DRAW_TYPE_TREE0 && type <= bIT_DRAW_TYPE_TREE4_BG) || type == bIT_DRAW_TYPE_TREE0_DEAD ||
+           (type >= bIT_DRAW_TYPE_PALM000 && type <= bIT_DRAW_TYPE_GOLD_TREE000_DEAD);
+}
+#endif
+
 static void bg_item_common_draw_loop_type1(GRAPH* graph, Gfx** gfx_pp, bg_item_draw_list_c* draw_list,
                                            bg_item_draw_pos_c* draw_pos, Gfx** display_list_table) {
     int base_idx = draw_list->mat_idx;
@@ -3059,6 +3079,19 @@ static void bg_item_common_draw_loop_type1(GRAPH* graph, Gfx** gfx_pp, bg_item_d
         if (draw_pos->cull_flag == FALSE) {
             Matrix_put(&draw_pos->mtxf);
             gSPMatrix((*gfx_pp)++, _Matrix_to_Mtx_new(graph), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
+#ifdef TARGET_PC
+            if (pc_bit_tree3d) {
+                /* full-detail trunks near the eye, the cheaper trunk beyond */
+                float radius = g_pc_settings.vr_tree_lod * PC_BIT_TILE;
+                int near = g_pc_settings.vr_tree_lod >= 99 ||
+                           (draw_pos->mtxf.xw - pc_bit_eye.x) * (draw_pos->mtxf.xw - pc_bit_eye.x) +
+                                   (draw_pos->mtxf.zw - pc_bit_eye.z) * (draw_pos->mtxf.zw - pc_bit_eye.z) <
+                               radius * radius;
+
+                gSPDisplayList((*gfx_pp)++, pc_tree3d_mesh(display_list_table[base_idx + draw_pos->sub_idx],
+                                                               display_list_table[draw_list->gfx_idx], near));
+            } else
+#endif
             gSPDisplayList((*gfx_pp)++, display_list_table[base_idx + draw_pos->sub_idx]);
         }
 
@@ -3183,8 +3216,18 @@ static void bg_item_common_draw_item(GAME_PLAY* play, bg_item_draw_table_c* draw
                                   draw_tbl->draw_data.draw_pos + *start_idx);
             }
 #endif
+#ifdef TARGET_PC
+            {
+                extern int pc_vr_active(void);
+                pc_bit_tree3d = pc_vr_active() && pc_bit_is_tree_type(i);
+                pc_bit_eye = play->view.eye;
+            }
+#endif
             bg_item_common_draw_item_body(graph, &gfx, draw_part_table_p->draw_part_p,
                                           draw_tbl->draw_data.draw_pos + *start_idx);
+#ifdef TARGET_PC
+            pc_bit_tree3d = 0;
+#endif
         }
     }
 

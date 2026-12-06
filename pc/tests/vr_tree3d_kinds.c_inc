@@ -1,0 +1,12 @@
+/* vr_tree3d.c's own tree table: one tree type (its canopy and trunk), its
+ * stump, a falling trunk piece, an animated canopy, fruit, a palm trunk,
+ * and a trunk list that cannot be read. */
+PC_T3D_KEY(0, t3d_test_leaf, t3d_test_trunk)
+PC_T3D_ENTRY(t3d_test_trunk, PC_T3D_TRUNK, -1, PC_T3D_BROADLEAF)
+PC_T3D_ENTRY(t3d_test_stump, PC_T3D_STUMP, -1, PC_T3D_BROADLEAF)
+PC_T3D_ENTRY(t3d_test_log, PC_T3D_LOG, -1, PC_T3D_BROADLEAF)
+PC_T3D_ENTRY(t3d_test_leaf, PC_T3D_CANOPY, 0, PC_T3D_BROADLEAF)
+PC_T3D_ENTRY(t3d_test_fx_leaf, PC_T3D_CANOPY_FX, 0, PC_T3D_BROADLEAF)
+PC_T3D_ENTRY(t3d_test_fruit, PC_T3D_CANOPY, 0, PC_T3D_EXTRA)
+PC_T3D_ENTRY(t3d_test_palm, PC_T3D_TRUNK, -1, PC_T3D_PALM)
+PC_T3D_ENTRY(t3d_test_two_loads, PC_T3D_TRUNK, -1, PC_T3D_BROADLEAF)
