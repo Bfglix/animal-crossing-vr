@@ -1,13 +1,9 @@
-# Animal Crossing for Quest 3
+# Animal Crossing for PICO 4 Ultra
 
-Native standalone VR for Quest 3, with separate saves and settings from the PC version.
+Native standalone VR for PICO 4 Ultra, with saves and settings kept separate from the PC version.
 
-- **[Install and play](INSTALL.md)** — concise setup using the release APK and your own ROM.
-- **[Manual installation and save backups](MANUAL.md)** — ADB/Python alternative.
-- **[Build from source](BUILDING.md)** — toolchain and dependency setup.
-- **[PICO 4 Ultra (experimental)](PICO.md)** — `pico/standalone` branch: PICO controller profiles, the 32-bit check, verification steps and on-device debugging.
-- **[Latest release](https://github.com/LiquidAzir/animal-crossing-vr/releases/latest)** — the Quest zip includes the APK and Windows installer.
+- **[Install and play](INSTALL.md)**: setup using the release package and your own ROM.
+- **[Manual installation and save backups](MANUAL.md)**: the ADB and Python alternative, including macOS and Linux.
+- **[Latest release](https://github.com/Bfglix/animal-crossing-vr/releases/latest)**: the PICO zip includes the APK and the Windows installer.
 
-The current runtime is APK build **14**, package `com.liquidazir.animalcrossingquest`, displayed as **Animal Crossing**. Existing installations update in place. The public package uses the same tested runtime; installation helpers do not change gameplay or graphics.
-
-[Surface repair verification](../docs/vr-island-surfaces-20260929.md) and [island-travel checks](../docs/vr-island-travel-20260928.md) describe component coverage. A full island return/save-reload cycle and sleep/resume still need confirmation. Tested standalone hardware: Quest 3.
+The app's Android package is `com.liquidazir.animalcrossingquest`, displayed as **Animal Crossing**. Existing installations update in place.

@@ -67,8 +67,10 @@ include/PR/
 include/gcc/
 include/compiler/gcc/stdlib.h
 
-# PICO port: only its documentation is kept in the repository.
-# Everything else under quest/ stays local (source, tests, tools, installer).
+# PICO port: only its player docs are kept in the repository.
+# Everything else under quest/ stays local (source, tests, tools, installer,
+# build and debugging notes).
 quest/**
-!quest/**/
-!quest/**/*.md
+!quest/INSTALL.md
+!quest/MANUAL.md
+!quest/README.md
