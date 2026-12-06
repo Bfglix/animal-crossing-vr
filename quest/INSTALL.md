@@ -1,6 +1,8 @@
-# Install Animal Crossing on Quest 3
+# Install Animal Crossing on PICO 4 Ultra or Quest 3
 
-**Download [AnimalCrossing-Quest-v0.9.3-vr20.zip](https://github.com/LiquidAzir/animal-crossing-vr/releases/latest).** This includes the APK and a Windows setup helper. You only need the computer for installation; the game runs entirely on Quest 3.
+**Download [AnimalCrossing-Quest-v0.9.3-pico1.zip](https://github.com/Bfglix/animal-crossing-vr/releases/latest).** This includes the APK and a Windows setup helper. You only need the computer for installation; the game runs entirely on the headset.
+
+**PICO 4 Ultra:** in the headset, open **Settings → General → About** and tap **Software Version** repeatedly to turn on developer mode, then turn on **USB debugging** under **Developer**. Connect by USB, accept the debugging prompt, and continue from step 2 below; step 1's SideQuest setup is only needed for ADB on Windows. After installing, open the PICO **Library**, switch the source filter to **Unknown**, and open **Animal Crossing**.
 
 1. Install [SideQuest's Advanced Installer](https://sidequestvr.com/setup-howto) on Windows. Follow its setup to enable Developer Mode, connect Quest by USB, and accept **Allow USB debugging** in the headset. [Meta's device setup guide](https://developers.meta.com/horizon/documentation/native/android/mobile-device-setup/) has additional help.
 2. Extract the downloaded zip completely. Have your own **Animal Crossing USA Rev 0 (GAFE01_00)** disc image ready (`.iso`, `.gcm`, or `.ciso`; not RVZ or a zip).
@@ -15,7 +17,7 @@ Extract the new Quest package and run its installer again. It updates the app in
 
 ## Playing
 
-See **[all VR controls in one place](https://github.com/LiquidAzir/animal-crossing-vr#vr-controls)** for movement, inventory, map, tool switching, motion tools, and VR Settings. Use the Quest / Touch column.
+See **[all VR controls in one place](https://github.com/Bfglix/animal-crossing-vr/tree/pico/standalone#vr-controls)** for movement, inventory, map, tool switching, motion tools, and VR Settings. PICO 4 Ultra controllers use the same buttons as Quest Touch.
 
 ## If setup stops
 
@@ -24,4 +26,4 @@ See **[all VR controls in one place](https://github.com/LiquidAzir/animal-crossi
 - **App is running:** quit Animal Crossing in the headset and retry; the installer will not interrupt your game.
 - **Game data error:** confirm your dump is USA Rev 0 in one of the supported formats. Renaming RVZ to ISO does not convert it.
 
-The separate `.apk` download is for manual installation; installing the APK alone does not supply the ROM. Mac/Linux users, save backups, and manual import: [manual setup](https://github.com/LiquidAzir/animal-crossing-vr/blob/quest/standalone/quest/MANUAL.md) (also included as MANUAL.md).
+The separate `.apk` download is for manual installation; installing the APK alone does not supply the ROM. Mac/Linux users, save backups, and manual import: [manual setup](https://github.com/Bfglix/animal-crossing-vr/blob/pico/standalone/quest/MANUAL.md) (also included as MANUAL.md).

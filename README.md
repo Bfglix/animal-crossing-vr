@@ -12,7 +12,7 @@ The game now runs natively on the **PICO 4 Ultra**, with no PC, streaming or Ste
 
 | Version | Download | Requirements |
 |---|---|---|
-| **Standalone PICO 4 Ultra** | `AnimalCrossing-Quest-<version>.zip` from [this repository's Releases page](https://github.com/Bfglix/animal-crossing-vr/releases) | PICO 4 Ultra + a Windows computer with a USB cable for setup |
+| **Standalone PICO 4 Ultra** | [`AnimalCrossing-Quest-v0.9.3-pico1.zip`](https://github.com/Bfglix/animal-crossing-vr/releases/latest) from [this repository's Releases page](https://github.com/Bfglix/animal-crossing-vr/releases) | PICO 4 Ultra + a Windows computer with a USB cable for setup |
 | Standalone Quest 3 | Same package | Quest 3 + USB connection for setup. This fork's changes have been playtested on PICO 4 Ultra only. |
 | Windows PC VR | [Upstream release](https://github.com/LiquidAzir/animal-crossing-vr/releases/latest) | Working recompiled PC version + SteamVR |
 
