@@ -66,3 +66,7 @@ quest/out/
 include/PR/
 include/gcc/
 include/compiler/gcc/stdlib.h
+
+# PICO port: kept local only, not in the repository (source, tests, tools,
+# installer and its docs).
+quest/

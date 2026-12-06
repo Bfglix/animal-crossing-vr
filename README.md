@@ -62,7 +62,7 @@ These were found on PICO, but they come from shared game code, so they fix every
 5. Close Animal Crossing on the headset if it is running. Open **`Install-Pico.cmd`** and select your own disc image when asked. It installs the APK and copies the ROM. A large ROM can take several minutes. See [Installing your game ROM](#installing-your-game-rom) for which dumps are accepted and how to replace one.
 6. Unplug the cable. In the PICO **Library**, switch the source filter to **Unknown**, then open **Animal Crossing**. If a hand-tracking prompt appears, wake your controllers.
 
-**Updating:** run the installer from the new package again. Your ROM, saves and settings are kept; do not uninstall or clear app data. If Animal Crossing is already installed from a different release, back up your saves first ([manual setup and save backups](quest/MANUAL.md)): Android cannot update an app with an APK signed by a different key.
+**Updating:** run the installer from the new package again. Your ROM, saves and settings are kept; do not uninstall or clear app data. If Animal Crossing is already installed from a different release, back up your saves first (see **MANUAL.md** in the release package): Android cannot update an app with an APK signed by a different key.
 
 ### Windows PC VR
 
@@ -109,7 +109,7 @@ Do not copy the ROM onto the headset with a file manager or SideQuest's file bro
 
 ### PICO 4 Ultra: manually (macOS, Linux or Windows)
 
-You need ADB and Python 3. Use `device_data.py` from the release package, as described in [manual setup](quest/MANUAL.md):
+You need ADB and Python 3. Use `device_data.py` from the release package, as described in the package's **MANUAL.md**:
 
 ```sh
 adb devices    # note your headset's serial
@@ -177,7 +177,7 @@ On PC, **F5** also toggles first person. Custom SteamVR bindings can differ; cha
 
 ## Source code
 
-- **PICO 4 Ultra (this fork):** the `pico/standalone` branch. See [PICO build, verification and debugging notes](quest/PICO.md) and [build instructions](quest/BUILDING.md).
+- **PICO 4 Ultra (this fork):** the `pico/standalone` branch holds the shared game code with this fork's changes. The PICO-specific parts (the Android app, OpenXR layer, installer and build tools) are not published in this repository. Ready-to-install builds are on the [Releases page](https://github.com/Bfglix/animal-crossing-vr/releases).
 - **Upstream PC build:** [`master`](https://github.com/LiquidAzir/animal-crossing-vr/tree/master) in [LiquidAzir/animal-crossing-vr](https://github.com/LiquidAzir/animal-crossing-vr).
 
 ## Credits & lineage
