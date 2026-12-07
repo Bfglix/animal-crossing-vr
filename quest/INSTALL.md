@@ -1,6 +1,6 @@
 # Install Animal Crossing on PICO 4 Ultra
 
-**Download [AnimalCrossing-PICO-v0.9.3-pico1.zip](https://github.com/Bfglix/animal-crossing-vr/releases/latest).** This includes the APK and a Windows setup helper. You only need the computer for installation; the game runs entirely on the headset.
+**Download [AnimalCrossing-PICO-v0.9.3-pico2.zip](https://github.com/Bfglix/animal-crossing-vr/releases/latest).** This includes the APK and a Windows setup helper. You only need the computer for installation; the game runs entirely on the headset.
 
 1. **Enable developer mode.** In the headset, open **Settings → General → About** and tap **Software Version** repeatedly until developer mode turns on. Then turn on **USB debugging** under **Developer**.
 2. **Get ADB on Windows.** Install [SideQuest's Advanced Installer](https://sidequestvr.com/setup-howto), or extract Google's [platform-tools](https://developer.android.com/tools/releases/platform-tools) beside `Install-Pico.cmd` so `platform-tools/adb.exe` is available.

@@ -12,7 +12,7 @@ The game now runs natively on the **PICO 4 Ultra**, with no PC, streaming or Ste
 
 | Version | Download | Requirements |
 |---|---|---|
-| **Standalone PICO 4 Ultra** | [`AnimalCrossing-PICO-v0.9.3-pico1.zip`](https://github.com/Bfglix/animal-crossing-vr/releases/latest) from [this repository's Releases page](https://github.com/Bfglix/animal-crossing-vr/releases) | PICO 4 Ultra + a Windows computer with a USB cable for setup |
+| **Standalone PICO 4 Ultra** | [`AnimalCrossing-PICO-v0.9.3-pico2.zip`](https://github.com/Bfglix/animal-crossing-vr/releases/latest) from [this repository's Releases page](https://github.com/Bfglix/animal-crossing-vr/releases) | PICO 4 Ultra + a Windows computer with a USB cable for setup |
 | Windows PC VR | [Upstream release](https://github.com/LiquidAzir/animal-crossing-vr/releases/latest) | Working recompiled PC version + SteamVR |
 
 All versions require your own **Animal Crossing USA Rev 0 (GAFE01_00)** disc image: `.iso`, `.gcm`, or `.ciso`. No ROMs or saves are included.
@@ -33,12 +33,17 @@ All versions require your own **Animal Crossing USA Rev 0 (GAFE01_00)** disc ima
 - **3D trees.** In VR, the flat tree cards become solid low-poly trunks wrapped in their own bark: broadleaf trees spread into four roots and taper, cedars taper more, and palm trunks are stacked segments, swollen at the ground and gently bowed. Stumps and the trunk pieces that fall when you chop a tree are solid too, and they line up with where the tree splits. Canopies, fruit, coconuts and lights sit centred on their trunks, also during the shake and chop animations. Broadleaf canopies are drawn a second time, a quarter turn around the trunk, so the leaves have volume from every side.
 - **Tree detail setting.** Full-detail trunks are used within a chosen distance of you, and a cheaper solid trunk beyond it. Choose **Tree detail** in VR Settings: all cheap; full detail within 2, 3, 5 (default), 8, 12, 24 or 48 tiles; or all full. The change applies immediately.
 - **Arm IK body.** In first person you see your character's body and arms. Each arm bends toward its controller, and held tools and items follow your hands. The body is scaled to a person's arm reach, with its feet on the ground and its shoulders under your head. Toggle it with **Arm IK** in VR Settings (on by default).
-
+- **Grab items with your hands.** In first person outdoors, point a controller at an item on the ground. It is marked with four corners, and its name appears above it in the game's thought bubble. Hold that hand's grip to pick the item up; it follows your hand, turned to face you, while you hold the grip. Release the grip to drop it onto the nearest free spot under your hand. Release it behind your head, over your shoulder, to put it in your pockets; bells go into your wallet. The controller pulses when your hand is in that spot. Only one item is selected at a time: the last one you pointed at.
+- **e-Reader gifts at the post office.** The e-Reader Transfer Machine has a new **Special gifts** choice. It mails any of the four NES games that once came on e-Reader cards (Ice Climber, Mario Bros., Super Mario Bros. and The Legend of Zelda) to your house. If your mailbox is full, the post office delivers it later. The other code-only items still come from Tom Nook's secret codes, as in the original game.
 
 ### Quality-of-life changes
 - **Seat in the intro train.** In VR you sit on a seat facing Rover across the aisle, at a passenger's eye height, and he looks at you while he talks. The open back of the carriage is closed with a door wall and another row of seats. Set `vr_intro_seat_view = 0` in the game's settings file to use the original camera position.
 - **Menus no longer flatten the world.** Opening the inventory or another game menu used to swap the view for a flat snapshot. Now the world keeps rendering in 3D, paused, with the menu floating over it, and the sky stays visible behind it.
 - **Full-view fades and door transitions.** Fades and the door wipe now cover your whole view, edge to edge, instead of a floating panel in front of you.
+- **Items, flowers and fruit face you.** In VR, items lying on the ground or held in your hand, flowers, weeds and fruit on trees turn to face you, so they no longer look like flat cards from the side.
+- **No name bubble when you walk near items.** In VR, the game's own bubble that showed an item's name when you stood near it is turned off; it floated on the flat menu panel, away from the item. Point at an item to see its name instead.
+- **Sitting in the boat.** On the boat to the island your body sits on the seat instead of floating above it. While you are seated, the view faces the way your body faces and follows the boat as it turns. Right-stick turning is off; you can still look around with your head.
+- **Smaller hands.** The hand visuals are half their old size, closer to a person's hands.
 
 ### Crash fixes
 
@@ -62,7 +67,7 @@ You install the game's APK on the headset, then copy your disc image into the ga
 #### 2. Prepare the PC
 
 1. Download Google's [platform-tools for Windows](https://developer.android.com/tools/releases/platform-tools) and extract it to `C:\platform-tools`.
-2. From [this repository's Releases page](https://github.com/Bfglix/animal-crossing-vr/releases/latest), download **`AnimalCrossing-PICO-v0.9.3-pico1.apk`** and save it in `C:\platform-tools`.
+2. From [this repository's Releases page](https://github.com/Bfglix/animal-crossing-vr/releases/latest), download **`AnimalCrossing-PICO-v0.9.3-pico2.apk`** and save it in `C:\platform-tools`.
 3. Copy your disc image into `C:\platform-tools` and rename it **`AnimalCrossing.iso`**. If your file is a `.ciso` or `.gcm`, keep that extension and use it in the commands below.
 4. Open `C:\platform-tools` in File Explorer, type `cmd` in the address bar and press Enter. A Command Prompt opens in that folder.
 5. Type `adb devices` and press Enter. Your headset must be listed as `device`. If it says `unauthorized`, accept the prompt in the headset and try again.
@@ -70,7 +75,7 @@ You install the game's APK on the headset, then copy your disc image into the ga
 #### 3. Install the APK
 
 ```bat
-adb install -r AnimalCrossing-PICO-v0.9.3-pico1.apk
+adb install -r AnimalCrossing-PICO-v0.9.3-pico2.apk
 ```
 
 Wait until it prints `Success`.
@@ -104,7 +109,7 @@ The size it shows must match the size in bytes of your file on the PC (right-cli
 
 Unplug the cable. In the PICO **Library**, switch the source filter to **Unknown**, then open **Animal Crossing**.
 
-> **Shortcut:** the release ZIP (`AnimalCrossing-PICO-v0.9.3-pico1.zip`) contains `Install-Pico.cmd`, which does steps 3 and 4 for you and verifies the copy. Extract the ZIP, put `platform-tools` inside the extracted folder, close the game on the headset, and double-click `Install-Pico.cmd`.
+> **Shortcut:** the release ZIP (`AnimalCrossing-PICO-v0.9.3-pico2.zip`) contains `Install-Pico.cmd`, which does steps 3 and 4 for you and verifies the copy. Extract the ZIP, put `platform-tools` inside the extracted folder, close the game on the headset, and double-click `Install-Pico.cmd`.
 
 **Updating:** install the new APK with step 3 only. Your ROM, saves and settings are kept. Do not uninstall the game or clear its data: that deletes the ROM and your saves. If `adb install` fails with `INSTALL_FAILED_UPDATE_INCOMPATIBLE`, the copy on your headset came from a different build; back up your saves first (see **MANUAL.md** in the release ZIP) before uninstalling it.
 
@@ -206,6 +211,7 @@ These are the default bindings. The PICO 4 Ultra column applies to the standalon
 | Open town map (once obtained) | Left **X** | Left **A** |
 | Previous / next pocket tool | Hold left grip + left stick **left / right** | Hold left grip + left stick **left / right** |
 | Put tool away | Hold left grip + left stick **down** | Hold left grip + left stick **down** |
+| Grab an item on the ground (first person, outdoors) | Point at it, hold that hand's grip | Point at it, hold that hand's grip |
 | Toggle lights in your house / island cottage | Right stick click | Right stick click |
 | Toggle first person / third person | Hold left grip, then press **Y** | Hold left grip, then press left **B** |
 | Recenter view | Press **X + Y** together | Press left **A + B** together |
@@ -214,6 +220,8 @@ These are the default bindings. The PICO 4 Ultra column applies to the standalon
 Tool shortcuts work during normal outdoor movement and use tools in your pockets. Putting a tool away needs an empty pocket slot. Holding left grip changes the left stick to D-pad input, so release it to walk again.
 
 **Motion tools:** in first person, equip a net, axe, shovel, or fishing rod and swing your **right controller** to use it. **A/right trigger** also works. Look toward your target with the axe, shovel, or rod; the net follows your hand. Let your hand slow between swings. Gestures are disabled in menus and dialogue, and can be turned off in VR Settings.
+
+**Grabbing:** a grip only grabs when its hand is pointing at a selected item. Otherwise it does its usual job (right grip runs, left grip changes the left stick to D-pad input). See [Grab items with your hands](#new-features) for dropping and pocketing.
 
 **VR Settings:** left stick **up/down** selects a row, **left/right** changes its value, **A/right trigger** confirms, and **B/left trigger** goes back or resumes. Choose **Apply** to save changes, then resume; unapplied edits prompt before being discarded. Settings include hand visuals (**off by default**), **Arm IK** (on by default), **Tree detail**, smooth/snap turning, motion swings, and volume. Open this menu during gameplay; it is unavailable on the title screen or inside NES games.
 
