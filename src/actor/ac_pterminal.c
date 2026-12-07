@@ -10,6 +10,9 @@
 #include "m_msg.h"
 #include "GBA2/gba2.h"
 #include "libultra/libultra.h"
+#ifdef TARGET_PC
+#include "pc_special_present.h"
+#endif
 
 enum {
     aPT_PROC_WAIT,
@@ -19,6 +22,10 @@ enum {
     aPT_PROC_SEND,
     aPT_PROC_READ_QUESTION,
     aPT_PROC_RECEIVE,
+#ifdef TARGET_PC
+    aPT_PROC_PC_GIFT_LIST,
+    aPT_PROC_PC_GIFT_SENT,
+#endif
 
     aPT_PROC_NUM
 };
@@ -269,7 +276,21 @@ static void aPT_First_Question_Init(PTERMINAL_ACTOR* actor, GAME* game) {
 
 static void aPT_First_Question(PTERMINAL_ACTOR* actor, GAME* game) {
     if (mMsg_CHECK_MAINNORMALCONTINUE()) {
+#ifdef TARGET_PC
+        /* Port menu: Special gifts, Read card, Prep e-Reader, Maybe not... */
+        int chosen = mChoice_GET_CHOSENUM();
+
+        if (chosen == PC_SP_MENU_GIFTS) {
+            pc_sp_list_reset();
+            mMsg_SET_CONTINUE_MSG_NUM(PC_MSG_TERM_LIST);
+            aPT_Setup(actor, game, aPT_PROC_PC_GIFT_LIST);
+            return;
+        }
+
+        switch (chosen < 0 ? chosen : chosen - 1) {
+#else
         switch (mChoice_GET_CHOSENUM()) {
+#endif
             case mChoice_CHOICE0:
                 if (aPT_CheckMailBoxVac() != -1) {
                     mMsg_SET_CONTINUE_MSG_NUM(0x3DEF);
@@ -463,6 +484,63 @@ static void aPT_Receive(PTERMINAL_ACTOR* actor, GAME* game) {
     }
 }
 
+#ifdef TARGET_PC
+static void aPT_PC_Gift_List_Init(PTERMINAL_ACTOR* actor, GAME* game) {
+    mChoice_CLEAR_CHOSENUM();
+}
+
+static void aPT_PC_Gift_List(PTERMINAL_ACTOR* actor, GAME* game) {
+    if (mMsg_CHECK_MAINNORMALCONTINUE()) {
+        int chosen = mChoice_GET_CHOSENUM();
+        int pick;
+
+        if (chosen == -1) {
+            return;
+        }
+
+        pick = pc_sp_list_pick(chosen);
+        if (pick == PC_SP_PICK_MORE) {
+            pc_sp_list_next_page();
+            mMsg_SET_CONTINUE_MSG_NUM(PC_MSG_TERM_LIST);
+            aPT_Setup(actor, game, aPT_PROC_PC_GIFT_LIST);
+        } else if (pick == PC_SP_PICK_QUIT) {
+            mMsg_SET_CONTINUE_MSG_NUM(0x3DEC); /* Thank you very much for your patronage. */
+            aPT_Setup(actor, game, aPT_PROC_WAIT);
+        } else {
+            pc_sp_set_item_str(pick);
+            switch (pc_sp_send(pick)) {
+                case PC_SP_MAILBOX:
+                    mMsg_SET_CONTINUE_MSG_NUM(PC_MSG_TERM_SENT);
+                    aPT_Setup(actor, game, aPT_PROC_PC_GIFT_SENT);
+                    break;
+                case PC_SP_POST_OFFICE:
+                    mMsg_SET_CONTINUE_MSG_NUM(PC_MSG_TERM_LATER);
+                    aPT_Setup(actor, game, aPT_PROC_PC_GIFT_SENT);
+                    break;
+                default:
+                    mMsg_SET_CONTINUE_MSG_NUM(PC_MSG_TERM_FULL);
+                    aPT_Setup(actor, game, aPT_PROC_WAIT);
+                    break;
+            }
+        }
+    }
+}
+
+static void aPT_PC_Gift_Sent_Init(PTERMINAL_ACTOR* actor, GAME* game) {
+    // nothing
+}
+
+/* After the "mailed" message, go back to the same page of the list. */
+static void aPT_PC_Gift_Sent(PTERMINAL_ACTOR* actor, GAME* game) {
+    int msg_no = mMsg_GET_MSG_NUM();
+
+    if (mMsg_CHECK_MAINNORMALCONTINUE() && (msg_no == PC_MSG_TERM_SENT || msg_no == PC_MSG_TERM_LATER)) {
+        mMsg_SET_CONTINUE_MSG_NUM(PC_MSG_TERM_LIST);
+        aPT_Setup(actor, game, aPT_PROC_PC_GIFT_LIST);
+    }
+}
+#endif
+
 typedef void (*aPT_INIT_PROC)(PTERMINAL_ACTOR* actor, GAME* game);
 
 // clang-format off
@@ -474,6 +552,10 @@ static aPT_INIT_PROC aPT_stat_init_proc_table[] = {
     aPT_Send_Init,
     aPT_Read_Question_Init,
     aPT_Receive_Init,
+#ifdef TARGET_PC
+    aPT_PC_Gift_List_Init,
+    aPT_PC_Gift_Sent_Init,
+#endif
 };
 // clang-format on
 
@@ -486,6 +568,10 @@ static aPT_PROC aPT_stat_main_proc_table[] = {
     aPT_Send,
     aPT_Read_Question,
     aPT_Receive,
+#ifdef TARGET_PC
+    aPT_PC_Gift_List,
+    aPT_PC_Gift_Sent,
+#endif
 };
 // clang-format on
 
@@ -521,7 +607,11 @@ static void Pterminal_Actor_move(ACTOR* actorx, GAME* game) {
                 int player_no = Common_Get(player_no);
 
                 if (player_no < PLAYER_NUM) {
+#ifdef TARGET_PC
+                    actor->msg_no = PC_MSG_TERM_MENU;
+#else
                     actor->msg_no = MSG_15854;
+#endif
                     actor->next_proc = aPT_PROC_FIRST_QUESTION;
                 } else {
                     actor->msg_no = MSG_15851;

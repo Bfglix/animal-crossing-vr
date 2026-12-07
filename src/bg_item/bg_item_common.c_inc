@@ -2040,6 +2040,10 @@ static void bit_cmn_single_draw(GAME* game, mActor_name_t fg_no, xyz_t* pos, f32
     bit_draw_ta_clr(game);
 }
 
+#ifdef TARGET_PC
+static int pc_bit_single_face_yaw(int type, const xyz_t* pos, s16* yaw);
+#endif
+
 static void bit_cmn_single_draw_BT(GAME* game, bg_item_common_info_c* common_info, bg_item_type_data_c* type_data,
                                    xyz_t* pos, s_xyz* angle, xyz_t* scale, u8 alpha, bIT_DRAW_BF_PROC draw_bf,
                                    bIT_DRAW_AF_PROC draw_af, rgba_t* col) {
@@ -2061,6 +2065,17 @@ static void bit_cmn_single_draw_BT(GAME* game, bg_item_common_info_c* common_inf
         draw_pos.alpha = alpha;
 
         Matrix_translate(pos->x, pos->y, pos->z, MTX_LOAD);
+#ifdef TARGET_PC
+        {
+            /* VR: an item held in the hand (or falling, fading) faces the
+             * headset like the ones on the ground */
+            s16 face;
+
+            if (pc_bit_single_face_yaw(type_data->type, pos, &face)) {
+                Matrix_RotateY(face, MTX_MULT);
+            }
+        }
+#endif
         Matrix_RotateY(angle->y, MTX_MULT);
         Matrix_RotateX(angle->x, MTX_MULT);
         Matrix_RotateZ(angle->z, MTX_MULT);
@@ -3061,6 +3076,53 @@ static int pc_bit_tree3d;
  * tree full detail. */
 #define PC_BIT_TILE 40.0f
 static xyz_t pc_bit_eye;
+/* The headset in world space (the game camera's eye until it is tracked):
+ * fruit on the trees turns to face it. */
+static float pc_bit_head[3];
+/* pc_tree3d.c_inc: fruit and coconut lists, and their quads turned to face
+ * eye (world) for one tree. */
+extern int pc_tree3d_is_fruit(const Gfx* card);
+extern Gfx* pc_tree3d_fruit_facing(GRAPH* graph, Gfx* card, Gfx* mat, const MtxF* model, const float eye[3]);
+
+/* VR: items dropped on the ground, weeds, flowers and saplings are flat
+ * sprites authored to face the fixed camera (+Z). Set while one is drawn:
+ * each instance turns about its own vertical axis to face the headset. */
+static int pc_bit_face;
+
+static int pc_bit_is_face_type(int type) {
+    return type == bIT_DRAW_TYPE_GRASS || type == bIT_DRAW_TYPE_TANE ||
+           (type >= bIT_DRAW_TYPE_FLOWER_LEAF && type <= bIT_DRAW_TYPE_FLOWER02) ||
+           (type >= bIT_DRAW_TYPE_APPLE && type <= bIT_DRAW_TYPE_FISH2);
+}
+
+/* Yaw that turns a sprite's +Z face toward the headset (Matrix_RotateY maps
+ * +Z to (sin, 0, cos)). */
+static s16 pc_bit_face_yaw(const MtxF* m) {
+    f32 dx = pc_bit_head[0] - m->xw;
+    f32 dz = pc_bit_head[2] - m->zw;
+
+    if (dx * dx + dz * dz < 0.0001f) {
+        return 0;
+    }
+    return atans_table(dz, dx); /* the game's atan2(dx, dz) */
+}
+
+/* The same for one item drawn on its own (bit_cmn_single_draw_BT). */
+static int pc_bit_single_face_yaw(int type, const xyz_t* pos, s16* yaw) {
+    float head[3];
+    f32 dx, dz;
+
+    if (!pc_vr_active() || !pc_bit_is_face_type(type) || !pc_vr_head_world(head)) {
+        return FALSE;
+    }
+    dx = head[0] - pos->x;
+    dz = head[2] - pos->z;
+    if (dx * dx + dz * dz < 0.0001f) {
+        return FALSE;
+    }
+    *yaw = atans_table(dz, dx);
+    return TRUE;
+}
 
 static int pc_bit_is_tree_type(int type) {
     return (type >= bIT_DRAW_TYPE_STUMP1 && type <= bIT_DRAW_TYPE_STUMP4) ||
@@ -3078,6 +3140,13 @@ static void bg_item_common_draw_loop_type1(GRAPH* graph, Gfx** gfx_pp, bg_item_d
     while (draw_pos->next_add_cnt != 256) {
         if (draw_pos->cull_flag == FALSE) {
             Matrix_put(&draw_pos->mtxf);
+#ifdef TARGET_PC
+            if (pc_bit_face) {
+                /* instance matrix is translate * uniform scale, so this is
+                 * translate * yaw * scale: the sprite turns in place */
+                Matrix_RotateY(pc_bit_face_yaw(&draw_pos->mtxf), MTX_MULT);
+            }
+#endif
             gSPMatrix((*gfx_pp)++, _Matrix_to_Mtx_new(graph), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
 #ifdef TARGET_PC
             if (pc_bit_tree3d) {
@@ -3087,9 +3156,16 @@ static void bg_item_common_draw_loop_type1(GRAPH* graph, Gfx** gfx_pp, bg_item_d
                            (draw_pos->mtxf.xw - pc_bit_eye.x) * (draw_pos->mtxf.xw - pc_bit_eye.x) +
                                    (draw_pos->mtxf.zw - pc_bit_eye.z) * (draw_pos->mtxf.zw - pc_bit_eye.z) <
                                radius * radius;
+                Gfx* card = display_list_table[base_idx + draw_pos->sub_idx];
+                Gfx* mat = display_list_table[draw_list->gfx_idx];
 
-                gSPDisplayList((*gfx_pp)++, pc_tree3d_mesh(display_list_table[base_idx + draw_pos->sub_idx],
-                                                               display_list_table[draw_list->gfx_idx], near));
+                if (pc_tree3d_is_fruit(card)) {
+                    /* fruit and coconuts turned to face the headset */
+                    gSPDisplayList((*gfx_pp)++,
+                                   pc_tree3d_fruit_facing(graph, card, mat, &draw_pos->mtxf, pc_bit_head));
+                } else {
+                    gSPDisplayList((*gfx_pp)++, pc_tree3d_mesh(card, mat, near));
+                }
             } else
 #endif
             gSPDisplayList((*gfx_pp)++, display_list_table[base_idx + draw_pos->sub_idx]);
@@ -3219,14 +3295,22 @@ static void bg_item_common_draw_item(GAME_PLAY* play, bg_item_draw_table_c* draw
 #ifdef TARGET_PC
             {
                 extern int pc_vr_active(void);
+                extern int pc_vr_head_world(float out[3]);
                 pc_bit_tree3d = pc_vr_active() && pc_bit_is_tree_type(i);
+                pc_bit_face = pc_vr_active() && pc_bit_is_face_type(i);
                 pc_bit_eye = play->view.eye;
+                if (!(pc_bit_tree3d || pc_bit_face) || !pc_vr_head_world(pc_bit_head)) {
+                    pc_bit_head[0] = pc_bit_eye.x;
+                    pc_bit_head[1] = pc_bit_eye.y;
+                    pc_bit_head[2] = pc_bit_eye.z;
+                }
             }
 #endif
             bg_item_common_draw_item_body(graph, &gfx, draw_part_table_p->draw_part_p,
                                           draw_tbl->draw_data.draw_pos + *start_idx);
 #ifdef TARGET_PC
             pc_bit_tree3d = 0;
+            pc_bit_face = 0;
 #endif
         }
     }

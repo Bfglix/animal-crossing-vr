@@ -1,0 +1,607 @@
+/* VR first person: grab ground items with your hands.
+ *
+ * Each hand points (its controller's grip pose, -Z) at the ground items
+ * around the player; the item the ray points at is selected. Only one item
+ * is selected at a time, the one a hand pointed at last: it is marked by the
+ * four corners of a square facing the headset, with its name in the game's
+ * thought bubble above. Squeezing the selecting hand's grip picks the item up: it follows the hand while the grip is held (the grip
+ * does not reach the game meanwhile, see pc_vr_grab_captured). Releasing it
+ * drops the item, with the game's own fall, onto the nearest free tile under
+ * the hand. Held behind the head, the controller pulses (the backpack); a
+ * release there puts the item in the pockets, or bells in the wallet; with
+ * full pockets it drops on the nearest free tile instead.
+ *
+ * Only items lying outdoors (the ones B picks up: items and furniture
+ * leaves, not weeds or signs) and only while the player walks freely. While
+ * an item is held its tile stays reserved (RSV_NO), so it can always go back
+ * there. If grabbing stops being possible while holding (a door, a talk,
+ * leaving first person), the item is put down at once without the fall. */
+
+#define PC_GRAB_SEARCH_TILES 6      /* tiles around the player searched for items */
+#define PC_GRAB_REACH 280.0f        /* world units along the ray (~7 m in first person) */
+#define PC_GRAB_TAN_PICK 0.0875f    /* tan 5 degrees: how far off the ray a new item may be */
+#define PC_GRAB_TAN_KEEP 0.1405f    /* tan 8 degrees: ...and the selected one, before it is lost */
+#define PC_GRAB_TAN_STICKY 0.035f   /* the selected item wins unless another is ~2 degrees nearer */
+#define PC_GRAB_NEAR_RADIUS 6.0f    /* or this close to the ray (world units), for items at hand */
+#define PC_GRAB_ITEM_HEIGHT 8.0f    /* aim at the item's middle, above the ground */
+#define PC_GRAB_DROP_RINGS 3        /* drop: tiles searched around the one under the hand */
+#define PC_GRAB_MARK_HALF 14.0f     /* marker square half-size, world units */
+#define PC_GRAB_MARK_LEN 6.0f       /* length of each corner's arms */
+#define PC_GRAB_MARK_THICK 1.4f
+#define PC_GRAB_TAG_K 0.0016f       /* name tag: world units per font pixel, per unit of distance */
+#define PC_GRAB_TAG_K_MIN 0.08f
+#define PC_GRAB_TAG_K_MAX 0.6f
+#define PC_GRAB_BACK_M 0.08f        /* backpack: hand at least this far behind the eyes (m) */
+#define PC_GRAB_BACK_LOW_M -0.60f   /* ...and between these heights relative to the eyes */
+#define PC_GRAB_BACK_HIGH_M 0.35f
+#define PC_GRAB_BACK_RADIUS_M 0.75f /* ...and within this horizontal distance */
+#define PC_GRAB_LOST_FRAMES 30      /* untracked this long while holding: put the item down */
+
+typedef struct {
+    int has_target;
+    int new_target;     /* the target changed to another item this update */
+    mActor_name_t target_item;
+    xyz_t target_tile;  /* the item's tile centre, on the ground */
+    xyz_t target_mark;  /* where the marker is drawn */
+
+    mActor_name_t held; /* EMPTY_NO when the hand holds nothing */
+    xyz_t origin;       /* the held item's own tile centre (reserved while held) */
+    int in_back;
+    f32 back_pulse;     /* frames until the next backpack pulse */
+    int lost;           /* frames the hand has been untracked while holding */
+    xyz_t hand;         /* last tracked hand position, world */
+} pc_grab_hand_c;
+
+static pc_grab_hand_c pc_grab[2] = { { 0, 0, EMPTY_NO }, { 0, 0, EMPTY_NO } };
+/* The hand whose target is the selection (shown, and the only one a grip
+ * picks up), or -1. */
+static int pc_grab_active = -1;
+
+static int pc_grab_item_ok(mActor_name_t item) {
+    if (item == EMPTY_NO || item == RSV_NO || IS_ITEM_GRASS(item) || ITEM_IS_SIGNBOARD(item)) {
+        return FALSE;
+    }
+    switch (ITEM_NAME_GET_TYPE(item)) {
+        case NAME_TYPE_ITEM1:
+        case NAME_TYPE_FTR0:
+        case NAME_TYPE_FTR1:
+            return TRUE;
+        default:
+            return FALSE;
+    }
+}
+
+/* Whether the player can grab now: VR first person, outdoors, walking freely. */
+static int pc_grab_allowed(GAME* game) {
+    int idx = mPlib_get_player_actor_main_index(game);
+
+    if (!pc_vr_active() || !pc_fp_view_is_active() || Common_Get(field_type) != mFI_FIELDTYPE2_FG ||
+        mFI_GET_TYPE(mFI_GetFieldId()) != mFI_FIELD_FG || Common_Get(clip).bg_item_clip == NULL) {
+        return FALSE;
+    }
+    return idx == mPlayer_INDEX_WAIT || idx == mPlayer_INDEX_WALK || idx == mPlayer_INDEX_RUN ||
+           idx == mPlayer_INDEX_DASH;
+}
+
+static void pc_grab_ground(xyz_t* pos) {
+    pos->y = mCoBG_GetBgY_OnlyCenter_FromWpos2(*pos, 0.0f);
+}
+
+/* The grabbable item the hand's ray points at, if any. keep: the hand
+ * already has a target (h->target_tile), which stays selected while the ray
+ * stays near it. */
+static int pc_grab_find_target(ACTOR* actorx, const f32 o[3], const f32 d[3], pc_grab_hand_c* h, int keep) {
+    int ux0, uz0, dx, dz;
+    f32 best = 1e9f;
+    xyz_t base = actorx->world.position;
+    xyz_t cur = h->target_tile;
+    int found = FALSE;
+
+    if (!mFI_Wpos2UtNum(&ux0, &uz0, base)) {
+        return FALSE;
+    }
+    for (dz = -PC_GRAB_SEARCH_TILES; dz <= PC_GRAB_SEARCH_TILES; dz++) {
+        for (dx = -PC_GRAB_SEARCH_TILES; dx <= PC_GRAB_SEARCH_TILES; dx++) {
+            xyz_t tile, mark;
+            mActor_name_t* fg_p;
+            f32 v[3], t, len2, perp, off, score;
+            int is_cur;
+
+            if (!mFI_UtNum2CenterWpos(&tile, ux0 + dx, uz0 + dz)) continue;
+            pc_grab_ground(&tile);
+            fg_p = mFI_GetUnitFG(tile);
+            if (fg_p == NULL || !pc_grab_item_ok(*fg_p) || mFI_Wpos2DepositGet(tile)) continue;
+
+            /* shells and the like lie off the tile centre */
+            Player_actor_Get_ItemDisplayPos(&mark, &tile);
+            mark.y = tile.y + PC_GRAB_ITEM_HEIGHT;
+            v[0] = mark.x - o[0];
+            v[1] = mark.y - o[1];
+            v[2] = mark.z - o[2];
+            t = v[0] * d[0] + v[1] * d[1] + v[2] * d[2];
+            if (t <= 0.0f || t > PC_GRAB_REACH) continue;
+            len2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+            perp = len2 - t * t;
+            perp = perp > 0.0f ? sqrtf(perp) : 0.0f;
+            off = perp / t; /* tangent of the angle off the ray */
+            is_cur = keep && fabsf(tile.x - cur.x) < 1.0f && fabsf(tile.z - cur.z) < 1.0f;
+            if (is_cur) {
+                if (off > PC_GRAB_TAN_KEEP && perp > PC_GRAB_NEAR_RADIUS * 1.5f) continue;
+                score = off - PC_GRAB_TAN_STICKY;
+            } else {
+                if (off > PC_GRAB_TAN_PICK && perp > PC_GRAB_NEAR_RADIUS) continue;
+                score = off;
+            }
+            if (score < best) {
+                best = score;
+                found = TRUE;
+                h->target_item = *fg_p;
+                h->target_tile = tile;
+                h->target_mark = mark;
+            }
+        }
+    }
+    return found;
+}
+
+/* Nearest tile around pos that can take a dropped item. origin (may be NULL)
+ * is the held item's own reserved tile, which counts as free. */
+static int pc_grab_find_drop_tile(const xyz_t* pos, const xyz_t* origin, f32 player_y, xyz_t* out) {
+    int ux0, uz0, ring, dx, dz;
+
+    if (!mFI_Wpos2UtNum(&ux0, &uz0, *pos)) {
+        return FALSE;
+    }
+    for (ring = 0; ring <= PC_GRAB_DROP_RINGS; ring++) {
+        f32 best = -1.0f;
+
+        for (dz = -ring; dz <= ring; dz++) {
+            for (dx = -ring; dx <= ring; dx++) {
+                xyz_t tile;
+                mActor_name_t* fg_p;
+                int own;
+                f32 dist;
+
+                if (dx != -ring && dx != ring && dz != -ring && dz != ring) continue; /* the ring only */
+                if (!mFI_UtNum2CenterWpos(&tile, ux0 + dx, uz0 + dz)) continue;
+                pc_grab_ground(&tile);
+                fg_p = mFI_GetUnitFG(tile);
+                if (fg_p == NULL) continue;
+                own = origin != NULL && *fg_p == RSV_NO && fabsf(tile.x - origin->x) < 1.0f &&
+                      fabsf(tile.z - origin->z) < 1.0f;
+                if (*fg_p != EMPTY_NO && !own) continue;
+                if (!mCoBG_CheckPlace(tile) || fabsf(tile.y - player_y) > 60.0f) continue;
+                dist = (tile.x - pos->x) * (tile.x - pos->x) + (tile.z - pos->z) * (tile.z - pos->z);
+                if (best < 0.0f || dist < best) {
+                    best = dist;
+                    *out = tile;
+                }
+            }
+        }
+        if (best >= 0.0f) return TRUE;
+    }
+    return FALSE;
+}
+
+/* Free the held item's reserved tile (if it still holds our reservation). */
+static void pc_grab_unreserve(pc_grab_hand_c* h) {
+    mActor_name_t* fg_p = mFI_GetUnitFG(h->origin);
+
+    if (fg_p != NULL && *fg_p == RSV_NO) {
+        mFI_SetFG_common(EMPTY_NO, h->origin, TRUE);
+    }
+}
+
+/* Put the held item on the ground near pos: falling from pos when animate,
+ * else placed at once. Always succeeds: the origin tile is the fallback. */
+static void pc_grab_put_down(ACTOR* actorx, pc_grab_hand_c* h, const xyz_t* pos, int animate) {
+    xyz_t tile, from = *pos;
+    mActor_name_t item = h->held;
+
+    if (!pc_grab_find_drop_tile(pos, &h->origin, actorx->world.position.y, &tile)) {
+        tile = h->origin;
+    }
+    pc_grab_unreserve(h);
+    h->held = EMPTY_NO;
+    if (animate && Common_Get(clip).bg_item_clip != NULL && Common_Get(clip).bg_item_clip->drop_entry_v1_proc != NULL &&
+        Common_Get(clip).bg_item_clip->drop_entry_v1_proc(item, &from, &tile) == 1) {
+        printf("[VRGrab] dropped %04x at %.0f,%.0f\n", item, tile.x, tile.z);
+        return;
+    }
+    mFI_SetFG_common(item, tile, TRUE);
+    printf("[VRGrab] put %04x down at %.0f,%.0f\n", item, tile.x, tile.z);
+}
+
+/* Released behind the head: into the pockets (bells into the wallet). */
+static void pc_grab_pocket(ACTOR* actorx, pc_grab_hand_c* h, const xyz_t* pos) {
+    mActor_name_t item = h->held;
+    int slot;
+
+#ifdef PC_ENHANCEMENTS
+    {
+        u32 bells = mPr_GetAmountForMoneyItem(item);
+
+        if (bells > 0 && mPr_GivePossessionBells(bells)) {
+            pc_grab_unreserve(h);
+            h->held = EMPTY_NO;
+            sAdo_SysTrgStart(SE_REGISTER);
+            printf("[VRGrab] %u bells into the wallet\n", (unsigned)bells);
+            return;
+        }
+    }
+#endif
+    slot = mPlib_Get_space_putin_item_forTICKET(&item);
+    if (slot < 0) {
+        printf("[VRGrab] pockets full: dropping %04x\n", item);
+        pc_grab_put_down(actorx, h, pos, TRUE);
+        return;
+    }
+    pc_grab_unreserve(h);
+    h->held = EMPTY_NO;
+    Player_actor_putin(slot, item);
+    Player_actor_sound_GASAGOSO(actorx);
+    printf("[VRGrab] %04x into pocket %d\n", item, slot);
+}
+
+/* Whether a hand is behind the head, over the shoulder. */
+static int pc_grab_in_backpack(const f32 hand[3]) {
+    f32 head[3], ws = pc_vr_world_scale(), v[3], fx, fz, back, horiz;
+    s16 yaw;
+
+    if (!pc_vr_head_world(head) || !(ws > 0.0001f)) {
+        return FALSE;
+    }
+    yaw = pc_fp_camera_yaw();
+    fx = sin_s(yaw);
+    fz = cos_s(yaw);
+    v[0] = (hand[0] - head[0]) * ws;
+    v[1] = (hand[1] - head[1]) * ws;
+    v[2] = (hand[2] - head[2]) * ws;
+    back = -(v[0] * fx + v[2] * fz);
+    horiz = sqrtf(v[0] * v[0] + v[2] * v[2]);
+    return back > PC_GRAB_BACK_M && v[1] > PC_GRAB_BACK_LOW_M && v[1] < PC_GRAB_BACK_HIGH_M &&
+           horiz < PC_GRAB_BACK_RADIUS_M;
+}
+
+/* Once per player update. */
+static void pc_grab_update(ACTOR* actorx, GAME* game) {
+    int allowed = pc_grab_allowed(game);
+    int hand;
+
+    for (hand = 0; hand < 2; hand++) {
+        pc_grab_hand_c* h = &pc_grab[hand];
+        f32 o[3], d[3];
+        int tracked = allowed && pc_vr_grab_hand_pose(hand, o, d);
+        int gripped = pc_vr_grab_captured(hand);
+
+        if (tracked) {
+            h->hand.x = o[0];
+            h->hand.y = o[1];
+            h->hand.z = o[2];
+            h->lost = 0;
+        }
+
+        if (h->held != EMPTY_NO) {
+            h->has_target = FALSE;
+            if (!allowed || (!tracked && ++h->lost > PC_GRAB_LOST_FRAMES)) {
+                /* cannot hold any more: put it down now, without the fall */
+                pc_grab_put_down(actorx, h, &h->hand, FALSE);
+                h->in_back = FALSE;
+            } else if (!gripped) {
+                if (h->in_back) {
+                    pc_grab_pocket(actorx, h, &h->hand);
+                } else {
+                    pc_grab_put_down(actorx, h, &h->hand, TRUE);
+                }
+                h->in_back = FALSE;
+            } else if (tracked) {
+                int back = pc_grab_in_backpack(o);
+
+                if (back && !h->in_back) {
+                    pc_vr_haptic_pulse(hand, 0.45f, 40);
+                    h->back_pulse = 18.0f;
+                } else if (back) {
+                    h->back_pulse -= (f32)gamePT->graph->dt_num_60fps_frames;
+                    if (h->back_pulse <= 0.0f) {
+                        pc_vr_haptic_pulse(hand, 0.2f, 25);
+                        h->back_pulse = 18.0f;
+                    }
+                }
+                h->in_back = back;
+            }
+            pc_vr_grab_set_target(hand, FALSE);
+            continue;
+        }
+
+        {
+            int had = h->has_target;
+            xyz_t was = h->target_tile;
+
+            h->has_target = tracked && pc_grab_find_target(actorx, o, d, h, had);
+            h->new_target = h->has_target && (!had || fabsf(was.x - h->target_tile.x) >= 1.0f ||
+                                              fabsf(was.z - h->target_tile.z) >= 1.0f);
+        }
+    }
+
+    /* One selection: the item a hand pointed at last. When that hand stops
+     * pointing at it, the other hand's target (if any) is the selection. */
+    for (hand = 0; hand < 2; hand++) {
+        if (pc_grab[hand].held == EMPTY_NO && pc_grab[hand].new_target) {
+            pc_grab_active = hand;
+        }
+        pc_grab[hand].new_target = FALSE;
+    }
+    if (pc_grab_active < 0 || !pc_grab[pc_grab_active].has_target) {
+        int other = pc_grab_active < 0 ? 0 : (pc_grab_active ^ 1);
+
+        if (pc_grab[other].has_target) {
+            pc_grab_active = other;
+        } else if (pc_grab[other ^ 1].has_target && pc_grab_active < 0) {
+            pc_grab_active = other ^ 1;
+        } else {
+            pc_grab_active = -1;
+        }
+    }
+
+    if (pc_grab_active >= 0 && pc_vr_grab_captured(pc_grab_active)) {
+        pc_grab_hand_c* h = &pc_grab[pc_grab_active];
+        /* the other hand may not have the same item */
+        pc_grab_hand_c* other = &pc_grab[pc_grab_active ^ 1];
+        mActor_name_t* fg_p = mFI_GetUnitFG(h->target_tile);
+
+        if (h->held == EMPTY_NO && h->has_target && fg_p != NULL && *fg_p == h->target_item &&
+            !(other->held != EMPTY_NO && fabsf(other->origin.x - h->target_tile.x) < 1.0f &&
+              fabsf(other->origin.z - h->target_tile.z) < 1.0f)) {
+            h->held = h->target_item;
+            h->origin = h->target_tile;
+            h->in_back = FALSE;
+            mFI_SetFG_common(RSV_NO, h->origin, TRUE);
+            Player_actor_sound_ITEM_GET(actorx);
+            pc_vr_haptic_pulse(pc_grab_active, 0.3f, 20);
+            printf("[VRGrab] %s hand took %04x from %.0f,%.0f\n", pc_grab_active ? "right" : "left", h->held,
+                   h->origin.x, h->origin.z);
+            h->has_target = FALSE;
+            pc_grab_active = -1; /* grabbed: the tag goes (the other hand's target may follow) */
+        }
+    }
+
+    for (hand = 0; hand < 2; hand++) {
+        pc_vr_grab_set_target(hand, hand == pc_grab_active && pc_grab[hand].has_target);
+    }
+}
+
+/* Four corners of a square around the selected item, facing the headset,
+ * drawn over everything. */
+static void pc_grab_draw_marker(GAME* game, const xyz_t* c) {
+    static const f32 sx[4] = { -1.0f, 1.0f, 1.0f, -1.0f };
+    static const f32 sy[4] = { 1.0f, 1.0f, -1.0f, -1.0f };
+    GRAPH* graph = game->graph;
+    Vtx* vtx = (Vtx*)GRAPH_ALLOC_TYPE(graph, Vtx, 32);
+    f32 head[3];
+    s16 yaw = 0;
+    int k, n = 0;
+
+    if (vtx == NULL) return;
+    if (pc_vr_head_world(head)) {
+        yaw = (s16)(int)(atan2f(head[0] - c->x, head[2] - c->z) * (32768.0f / 3.14159265f));
+    }
+    /* each corner: an arm along x and an arm along y, both thin quads */
+    for (k = 0; k < 4; k++) {
+        f32 cx = sx[k] * PC_GRAB_MARK_HALF, cy = sy[k] * PC_GRAB_MARK_HALF;
+        f32 ix = -sx[k], iy = -sy[k]; /* inward */
+        f32 quads[2][4] = {
+            /* x0, y0, x1, y1 (opposite corners) */
+            { cx, cy, cx + ix * PC_GRAB_MARK_LEN, cy + iy * PC_GRAB_MARK_THICK },
+            { cx, cy, cx + ix * PC_GRAB_MARK_THICK, cy + iy * PC_GRAB_MARK_LEN },
+        };
+        int q;
+
+        for (q = 0; q < 2; q++) {
+            f32 x0 = quads[q][0], y0 = quads[q][1], x1 = quads[q][2], y1 = quads[q][3];
+            f32 px[4] = { x0, x1, x1, x0 }, py[4] = { y0, y0, y1, y1 };
+            int i;
+
+            for (i = 0; i < 4; i++, n++) {
+                Vtx* v = &vtx[n];
+
+                /* tenths of a unit (the arms are thinner than one unit);
+                 * the matrix scales back */
+                memset(v, 0, sizeof(*v));
+                v->v.ob[0] = (s16)lroundf(px[i] * 10.0f);
+                v->v.ob[1] = (s16)lroundf(py[i] * 10.0f);
+                v->v.ob[2] = 0;
+                v->v.cn[0] = v->v.cn[1] = v->v.cn[2] = v->v.cn[3] = 255;
+            }
+        }
+    }
+
+    OPEN_DISP(graph);
+    Matrix_push();
+    Matrix_translate(c->x, c->y, c->z, MTX_LOAD);
+    Matrix_RotateY(yaw, MTX_MULT);
+    Matrix_scale(0.1f, 0.1f, 0.1f, MTX_MULT);
+    gSPMatrix(NOW_POLY_XLU_DISP++, _Matrix_to_Mtx_new(graph), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
+    gDPPipeSync(NOW_POLY_XLU_DISP++);
+    gSPTexture(NOW_POLY_XLU_DISP++, 0, 0, 0, G_TX_RENDERTILE, G_OFF);
+    gDPSetRenderMode(NOW_POLY_XLU_DISP++, G_RM_XLU_SURF, G_RM_XLU_SURF2);
+    gDPSetCombineMode(NOW_POLY_XLU_DISP++, G_CC_PRIMITIVE, G_CC_PRIMITIVE);
+    gDPSetPrimColor(NOW_POLY_XLU_DISP++, 0, 255, 255, 255, 255, 235);
+    gSPLoadGeometryMode(NOW_POLY_XLU_DISP++, G_SHADE | G_SHADING_SMOOTH);
+    gSPVertex(NOW_POLY_XLU_DISP++, vtx, 32, 0);
+    for (k = 0; k < 8; k++) {
+        gSP2Triangles(NOW_POLY_XLU_DISP++, k * 4, k * 4 + 1, k * 4 + 2, 0, k * 4, k * 4 + 2, k * 4 + 3, 0);
+    }
+    gDPPipeSync(NOW_POLY_XLU_DISP++);
+    Matrix_pull();
+    CLOSE_DISP(graph);
+}
+
+/* The selected item's name in the game's thought bubble (the cloud and two
+ * puffs of watch_my_step, m_watch_my_step.c), above its marker, facing the
+ * headset and drawn over everything, at a size that reads the same at any
+ * distance. It pops open like the game's when the selection changes. */
+static f32 pc_grab_tag_open;
+static xyz_t pc_grab_tag_for;
+
+static void pc_grab_draw_tag(GAME* game, const xyz_t* c, mActor_name_t item) {
+    /* bubble space: the game's screen pixels, y up, the cloud centred on 0;
+     * glyph positions in quarter pixels */
+    enum { Q = 4 };
+    static const f32 text_scale = 0.875f; /* as watch_my_step */
+    GRAPH* graph = game->graph;
+    u8 name[mIN_ITEM_NAME_LEN];
+    int len, i, w = 0, pen;
+    f32 head[3], dist = 100.0f, k, size, sx, sy, open, lift;
+    s16 yaw = 0;
+    Vtx* vtx;
+    Gfx* g;
+
+    if (fabsf(pc_grab_tag_for.x - c->x) >= 1.0f || fabsf(pc_grab_tag_for.z - c->z) >= 1.0f) {
+        pc_grab_tag_for = *c;
+        pc_grab_tag_open = 0.0f;
+    }
+    pc_grab_tag_open += 0.12f * (f32)graph->dt_num_60fps_frames;
+    if (pc_grab_tag_open > 1.0f) pc_grab_tag_open = 1.0f;
+    open = pc_grab_tag_open;
+
+    mIN_copy_name_str(name, item);
+    len = mIN_ITEM_NAME_LEN;
+    while (len > 0 && name[len - 1] == CHAR_SPACE) len--;
+    if (len <= 0) return;
+    for (i = 0; i < len; i++) w += mFont_GetCodeWidth(name[i], TRUE);
+
+    /* the cloud's stretch for this name, as watch_my_step works it out */
+    size = (f32)w * text_scale - 17.5f;
+    if (size < 0.0f) size = 0.0f;
+    size /= 122.5f;
+    sx = size * 0.75f + 0.25f;
+    sy = size * 0.23333335f + 0.76666665f;
+
+    vtx = (Vtx*)GRAPH_ALLOC_TYPE(graph, Vtx, len * 4);
+    if (vtx == NULL) return;
+    if (pc_vr_head_world(head)) {
+        f32 hx = head[0] - c->x, hy = head[1] - c->y, hz = head[2] - c->z;
+
+        yaw = (s16)(int)(atan2f(hx, hz) * (32768.0f / 3.14159265f));
+        dist = sqrtf(hx * hx + hy * hy + hz * hz);
+    }
+    k = dist * PC_GRAB_TAG_K;
+    if (k < PC_GRAB_TAG_K_MIN) k = PC_GRAB_TAG_K_MIN;
+    if (k > PC_GRAB_TAG_K_MAX) k = PC_GRAB_TAG_K_MAX;
+
+    /* the glyphs, centred on the cloud: left-aligned in their 12x16 cells of
+     * the font sheet (as mFont_gppDrawCharPoly), texture coordinates at the
+     * font's 1/64 texel */
+    memset(vtx, 0, sizeof(Vtx) * len * 4);
+    pen = -(w / 2);
+    for (i = 0; i < len; i++) {
+        Vtx* v = &vtx[i * 4];
+        int ch = name[i];
+        int cw = mFont_GetCodeWidth(name[i], TRUE);
+        int uls = (ch & 15) * mFont_TEX_CHAR_WIDTH, ult = (ch >> 4) * mFont_TEX_CHAR_HEIGHT;
+        s16 s0 = (s16)((uls << 6) + 32), s1 = (s16)(((uls + cw) << 6) - 32);
+        s16 t0 = (s16)((ult << 6) + 32), t1 = (s16)(((ult + mFont_TEX_CHAR_HEIGHT) << 6) - 32);
+        s16 x0 = (s16)(pen * Q), x1 = (s16)((pen + cw) * Q);
+        s16 y0 = (s16)(-(mFont_TEX_CHAR_HEIGHT / 2) * Q), y1 = (s16)((mFont_TEX_CHAR_HEIGHT / 2) * Q);
+
+        v[0].v.ob[0] = x0; v[0].v.ob[1] = y1; v[0].v.tc[0] = s0; v[0].v.tc[1] = t0;
+        v[1].v.ob[0] = x0; v[1].v.ob[1] = y0; v[1].v.tc[0] = s0; v[1].v.tc[1] = t1;
+        v[2].v.ob[0] = x1; v[2].v.ob[1] = y0; v[2].v.tc[0] = s1; v[2].v.tc[1] = t1;
+        v[3].v.ob[0] = x1; v[3].v.ob[1] = y1; v[3].v.tc[0] = s1; v[3].v.tc[1] = t0;
+        v[0].v.flag = v[1].v.flag = v[2].v.flag = v[3].v.flag = 1; /* as the font's own */
+        pen += cw;
+    }
+
+    OPEN_DISP(graph);
+    Matrix_push();
+    /* the lower puff (34 px under the cloud's centre) just above the marker */
+    lift = PC_GRAB_MARK_HALF + 2.0f + 34.0f * k;
+    Matrix_translate(c->x, c->y + lift, c->z, MTX_LOAD);
+    Matrix_RotateY(yaw, MTX_MULT);
+    Matrix_scale(k, k, k, MTX_MULT);
+
+    gDPPipeSync(NOW_POLY_XLU_DISP++);
+    gSPDisplayList(NOW_POLY_XLU_DISP++, fki_win_mode);
+    gDPSetRenderMode(NOW_POLY_XLU_DISP++, G_RM_CLD_SURF, G_RM_CLD_SURF2);
+    gSPClearGeometryMode(NOW_POLY_XLU_DISP++, G_CULL_BACK); /* seen from either side */
+
+    /* the puffs trail down to the item, appearing first as the bubble opens */
+    if (open > 0.0f) {
+        Matrix_push();
+        Matrix_translate(-13.0f, -30.0f, 0.0f, MTX_MULT);
+        gSPMatrix(NOW_POLY_XLU_DISP++, _Matrix_to_Mtx_new(graph), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
+        gSPDisplayList(NOW_POLY_XLU_DISP++, fki_win_w1T_model);
+        Matrix_pull();
+    }
+    if (open > 0.25f) {
+        Matrix_push();
+        Matrix_translate(-1.0f, -20.0f, 0.0f, MTX_MULT);
+        gSPMatrix(NOW_POLY_XLU_DISP++, _Matrix_to_Mtx_new(graph), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
+        gSPDisplayList(NOW_POLY_XLU_DISP++, fki_win_w2T_model);
+        Matrix_pull();
+    }
+    if (open > 0.5f) {
+        f32 grow = (open - 0.5f) * 2.0f;
+
+        Matrix_push();
+        Matrix_scale(grow * sx, grow * sy, 1.0f, MTX_MULT);
+        gSPMatrix(NOW_POLY_XLU_DISP++, _Matrix_to_Mtx_new(graph), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
+        gSPDisplayList(NOW_POLY_XLU_DISP++, fki_win_w3T_model);
+        Matrix_pull();
+    }
+
+    /* the name, once the cloud is open: the font's own mode (no z-buffer), in
+     * watch_my_step's dark text colour */
+    if (open >= 1.0f) {
+        Matrix_push();
+        Matrix_scale(text_scale / Q, text_scale / Q, text_scale / Q, MTX_MULT);
+        gSPMatrix(NOW_POLY_XLU_DISP++, _Matrix_to_Mtx_new(graph), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
+        Matrix_pull();
+        g = NOW_POLY_XLU_DISP;
+        mFont_gppSetMode(&g);
+        SET_POLY_XLU_DISP(g);
+        gDPSetPrimColor(NOW_POLY_XLU_DISP++, 0, 0, 45, 45, 35, 255);
+        gDPLoadTextureTile_4b_Dolphin(NOW_POLY_XLU_DISP++, FONT_nes_tex_font1, G_IM_FMT_I,
+                                      mFont_TEX_CHAR_WIDTH * 16, mFont_TEX_CHAR_HEIGHT * 16);
+        for (i = 0; i < len; i++) {
+            gSPVertex(NOW_POLY_XLU_DISP++, &vtx[i * 4], 4, 0);
+            gSP2Triangles(NOW_POLY_XLU_DISP++, 0, 1, 2, 0, 0, 2, 3, 0);
+        }
+    }
+    gDPPipeSync(NOW_POLY_XLU_DISP++);
+    Matrix_pull();
+    CLOSE_DISP(graph);
+}
+
+/* Once per player draw: the selection markers and the held items. */
+static void pc_grab_draw(ACTOR* actorx, GAME* game) {
+    int hand;
+    int tagged = FALSE;
+
+    (void)actorx;
+    for (hand = 0; hand < 2; hand++) {
+        pc_grab_hand_c* h = &pc_grab[hand];
+
+        if (h->held != EMPTY_NO) {
+            f32 o[3], d[3];
+            xyz_t pos = h->hand;
+
+            if (pc_vr_grab_hand_pose(hand, o, d)) { /* the latest pose */
+                pos.x = o[0];
+                pos.y = o[1];
+                pos.z = o[2];
+            }
+            pos.y -= 4.0f; /* the model stands on its origin: sit it in the palm */
+            if (Common_Get(clip).bg_item_clip != NULL && Common_Get(clip).bg_item_clip->single_draw_proc != NULL) {
+                Common_Get(clip).bg_item_clip->single_draw_proc(game, h->held, &pos, 0.01f, NULL, NULL, NULL);
+            }
+        } else if (h->has_target && hand == pc_grab_active) {
+            pc_grab_draw_marker(game, &h->target_mark);
+            pc_grab_draw_tag(game, &h->target_mark, h->target_item);
+            tagged = TRUE;
+        }
+    }
+    if (!tagged) {
+        pc_grab_tag_for.x = 1e9f; /* the next selection pops open again, even the same item */
+    }
+}

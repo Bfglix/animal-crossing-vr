@@ -185,6 +185,14 @@ s16 pc_fp_camera_yaw(void) {
     return (s16)(u16)((int)y & 0xFFFF);
 }
 
+static u32 s_turn_lock_stamp = (u32)-1000;
+static s16 s_turn_lock_yaw;
+
+void pc_fp_lock_turning(s16 face_yaw) {
+    s_turn_lock_stamp = pc_frame_counter;
+    s_turn_lock_yaw = face_yaw;
+}
+
 void pc_fp_frame(float dt) {
     float sx = (float)g_pc_substick_x / 100.0f;
     float sy = (float)g_pc_substick_y / 100.0f;
@@ -193,6 +201,14 @@ void pc_fp_frame(float dt) {
     if (sy > 1.0f) sy = 1.0f;
     if (sy < -1.0f) sy = -1.0f;
     if (dt > 4.0f) dt = 4.0f;
+    if ((u32)(pc_frame_counter - s_turn_lock_stamp) <= 2u) {
+        /* turning locked (seated in the boat): forward is where the body
+         * faces, as the boat turns. A stick still held when the lock ends
+         * must be released before it snaps. */
+        sx = 0.0f;
+        s_snap_latch = 1;
+        s_yaw = (float)(u16)s_turn_lock_yaw;
+    }
 
     if (pc_vr_active() && g_pc_settings.fp_snap_degrees > 0) {
         /* VR: snap turning (comfort); pitch comes from the headset */

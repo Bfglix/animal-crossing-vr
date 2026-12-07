@@ -67,6 +67,21 @@ int pc_vr_arm_ik_targets(float out[2][3]);
  * (meters per game unit); 0 when there is no tracked head pose. */
 int pc_vr_head_world(float out[3]);
 
+/* VR grab (first person): point at a ground item, squeeze that hand's grip
+ * to hold it, release to drop it or, behind the head, to pocket it.
+ * The controller grip pose in game world units: its position and the unit
+ * pointing direction (the pose's -Z axis). Returns 0 when not tracked. */
+int pc_vr_grab_hand_pose(int hand, float pos[3], float dir[3]);
+/* The game reports every frame whether a hand points at a grabbable item.
+ * A grip squeezed while its hand has a target is captured: it stops reaching
+ * the game (run, tool modifier, inventory) until it is released. A report
+ * older than one frame (paused game, open menu) counts as no target. */
+void pc_vr_grab_set_target(int hand, int has_target);
+/* 1 while the hand's grip is captured for grabbing. */
+int pc_vr_grab_captured(int hand);
+/* A short vibration on one controller (0 left, 1 right). */
+void pc_vr_haptic_pulse(int hand, float amplitude, int duration_ms);
+
 /* Render-only catch/discovery anchor in front of the headset. Row-major 3x4,
  * game-world position and unit billboard basis. Caller must restrict use to
  * the presented item; never write this transform into actor/collision state. */

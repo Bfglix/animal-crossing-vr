@@ -1375,6 +1375,22 @@ extern "C" int pc_vr_head_world(float out[3]) {
     return 0;
 }
 
+/* VR grab: standalone builds only; desktop VR has no grip poses here yet. */
+extern "C" int pc_vr_grab_hand_pose(int hand, float pos[3], float dir[3]) {
+    (void)hand; (void)pos; (void)dir;
+    return 0;
+}
+extern "C" void pc_vr_grab_set_target(int hand, int has_target) {
+    (void)hand; (void)has_target;
+}
+extern "C" int pc_vr_grab_captured(int hand) {
+    (void)hand;
+    return 0;
+}
+extern "C" void pc_vr_haptic_pulse(int hand, float amplitude, int duration_ms) {
+    (void)hand; (void)amplitude; (void)duration_ms;
+}
+
 extern "C" int pc_vr_arm_ik_targets(float out[2][3]) {
     (void)out;
     return 0; /* desktop VR: no grip poses here yet */

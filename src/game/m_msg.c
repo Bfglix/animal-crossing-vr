@@ -13,6 +13,7 @@
 #include "pc_bswap.h"
 #include "pc_fp_camera.h"
 #include "pc_vr.h"
+#include "pc_special_present.h"
 #endif
 
 static u32 Msg_table_rom_start = 0;

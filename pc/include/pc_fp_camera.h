@@ -79,6 +79,10 @@ s16 pc_fp_body_yaw(void);
 /* VR arm IK: the drawn body's eye height above its feet (game units), sent
  * each draw so the first-person eye sits at the model's head. */
 void pc_fp_set_body_eye_height(float h);
+/* Seated in the boat: blocks right-stick turning (snap and smooth) and
+ * turns the view anchor to face_yaw, the way the seated body faces (binary
+ * angle, game convention). Call every frame it should hold. */
+void pc_fp_lock_turning(s16 face_yaw);
 
 /* Motion tools: current item main index (written by the item draw
  * dispatcher) and whether it's a swingable tool (axe/net/rod/shovel). */

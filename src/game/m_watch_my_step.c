@@ -19,6 +19,10 @@
 #include "m_scene_table.h"
 #include "m_private.h"
 
+#ifdef TARGET_PC
+#include "pc_vr.h"
+#endif
+
 extern int Camera2_InDoorCheck(void);
 
 typedef struct watch_my_step_s {
@@ -188,6 +192,14 @@ extern void watch_my_step_move(GAME_PLAY* play) {
             }
         }
     }
+#ifdef TARGET_PC
+    /* VR: no name bubble when standing near an item (it would float on the
+     * flat UI panel, away from the item); pointing at an item shows its name
+     * instead (m_player_vr_grab.c_inc) */
+    if (pc_vr_active()) {
+        S_watch_my_step.draw_type = 0;
+    }
+#endif
 }
 
 extern void watch_my_step_draw(GAME_PLAY* play) {

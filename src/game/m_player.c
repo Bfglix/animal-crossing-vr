@@ -31,6 +31,11 @@
 #ifdef TARGET_PC
 #include "pc_fp_camera.h"
 #include "pc_vr.h"
+#include "m_font.h"
+#include "m_item_name.h"
+#include "dataobject.h"
+#include "libforest/gbi_extensions.h"
+#include "m_watch_my_step.h"
 #endif
 
 static int l_skip_other_func_set_wade = FALSE;
@@ -385,6 +390,11 @@ static int Player_actor_request_main_demo_getoff_boat_all(GAME* game, const xyz_
 
 /* Draw */
 #include "../src/game/m_player_draw.c_inc"
+
+#ifdef TARGET_PC
+/* VR: grab ground items with your hands */
+#include "../src/game/m_player_vr_grab.c_inc"
+#endif
 
 /* Main Index */
 #include "../src/game/m_player_main_dma.c_inc"
@@ -1733,6 +1743,15 @@ extern void Player_actor_move(ACTOR* actorx, GAME* game) {
 
     (*proc[idx])(actorx, game);
     Player_actor_move_other_func2(actorx, game); //
+#ifdef TARGET_PC
+    pc_grab_update(actorx, game);
+    /* seated in the boat: no right-stick turning, the view faces the way the body does */
+    idx = player->now_main_index;
+    if (idx == mPlayer_INDEX_DEMO_GETON_BOAT_SITDOWN || idx == mPlayer_INDEX_DEMO_GETON_BOAT_WAIT ||
+        idx == mPlayer_INDEX_DEMO_GETON_BOAT_WADE || idx == mPlayer_INDEX_DEMO_GETOFF_BOAT_STANDUP) {
+        pc_fp_lock_turning(actorx->shape_info.rotation.y);
+    }
+#endif
 
 #ifdef PC_ENHANCEMENTS
     Player_actor_check_and_switch_tool(game);
@@ -1804,6 +1823,9 @@ extern void Player_actor_draw(ACTOR* actorx, GAME* game) {
 #endif
             (*proc[draw_idx])(actorx, game);
             Player_actor_draw_other_func2(actorx, game); //
+#ifdef TARGET_PC
+            pc_grab_draw(actorx, game);
+#endif
         }
     }
 #ifdef TARGET_PC
