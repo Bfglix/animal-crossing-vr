@@ -43,6 +43,16 @@ enum {
 int pc_sp_count(void);
 int pc_sp_send(int index);
 
+/* Puts a letter in the current player's house mailbox, or with the post
+ * office when it is full: PC_SP_MAILBOX, PC_SP_POST_OFFICE or PC_SP_FULL. */
+struct mail_s; /* Mail_c, m_mail.h */
+int pc_sp_deliver_mail(struct mail_s* mail);
+
+/* Secret codes by letter (src/game/m_pc_code_letters.c): on the player's
+ * second day, an anonymous note and letters with Tom Nook's codes for this
+ * player and town. Call every player update; it does its work once a day. */
+void pc_code_letters_update(void);
+
 /* Gift list paging for the machine. */
 void pc_sp_list_reset(void);
 void pc_sp_list_next_page(void);

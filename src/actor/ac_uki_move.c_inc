@@ -955,6 +955,10 @@ static void aUKI_actor_move(ACTOR* actorx, GAME* game) {
     int active_ticks = 0;
     int last_tick_active = uki->command != 0;
     int tick;
+#ifdef TARGET_PC
+    xyz_t pc_prev_pos = actorx->world.position; /* the line takes it from here */
+    xyz_t pc_prev_hook = uki->uki_pos;           /* a landing fish, from here */
+#endif
 
     if (uki->command != 0) {
         ACTOR* player_actor;
@@ -1005,6 +1009,23 @@ static void aUKI_actor_move(ACTOR* actorx, GAME* game) {
         }
     }
 
+#ifdef TARGET_PC
+    /* VR: at the rod, the bobber (or the catch) hangs on the line and
+     * swings (m_player_vr_fishing.c_inc) */
+    if (last_tick_active) {
+        xyz_t hang;
+
+        /* a catch starts hanging where the fish came in (the bobber
+         * flew elsewhere, undrawn: pc_fish_landing) */
+        if (pc_fish_hang_point(uki, uki->proc != aUKI_PROC_CARRY ? &pc_prev_hook : &pc_prev_pos, &hang)) {
+            if (uki->proc == aUKI_PROC_CARRY) {
+                actorx->world.position = hang;
+            }
+            uki->uki_pos = hang;
+        }
+    }
+#endif
+
     uki->logic_ticks = active_ticks;
     if (last_tick_active) {
         actorx->dw_proc = &aUKI_actor_draw;
@@ -1013,3 +1034,24 @@ static void aUKI_actor_move(ACTOR* actorx, GAME* game) {
         actorx->dw_proc = NULL;
     }
 }
+
+#ifdef TARGET_PC
+/* VR: a bobber thrown by hand (m_player_vr_fishing.c_inc) came down on open
+ * water at pos. It lands as the game's own cast would, then waits for fish. */
+void pc_uki_splash(void* uki_p, GAME* game, const xyz_t* pos) {
+    UKI_ACTOR* uki = (UKI_ACTOR*)uki_p;
+    ACTOR* actorx = &uki->actor_class;
+
+    actorx->world.position = *pos;
+    uki->uki_pos = *pos;
+    uki->cast_goal_point = *pos;
+    aUKI_clear_spd(actorx);
+    uki->cast_timer = 40;
+    uki->hit_water_flag = TRUE;
+    aUKI_effect_sibuki(actorx, game, 3);
+    mVibctl_simple_entry(50, mVibctl_VIB_PROG_FFF, 0, 1, 15, 0.0f);
+    uki->status = aUKI_STATUS_FLOAT;
+    sAdo_OngenTrgStart(NA_SE_10B, &actorx->world.position);
+    aUKI_set_proc(actorx, game, aUKI_PROC_WAIT, 0);
+}
+#endif

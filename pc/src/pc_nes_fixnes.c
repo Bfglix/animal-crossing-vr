@@ -102,6 +102,12 @@ static GLuint fixnes_texture = 0;
 static GLint fixnes_tex_uniform = -1;
 static int fixnes_initialized = 0;
 
+/* VR room: the NES seen on an old TV (pc_nes_room.c) */
+extern int g_pc_nes_in_room;
+static GLuint fixnes_crt_shader = 0;
+static GLint fixnes_crt_tex = -1;
+static GLint fixnes_crt_out = -1;
+
 static GLuint fixnes_compile_shader(GLenum type, const char *src) {
     GLuint s = glCreateShader(type);
     glShaderSource(s, 1, &src, NULL);
@@ -114,6 +120,110 @@ static GLuint fixnes_compile_shader(GLenum type, const char *src) {
         printf("[fixNES] Shader error: %s\n", buf);
     }
     return s;
+}
+
+/* An early-1990s TV, as the VR room's NES screen. The viewport holds the
+ * whole set's front: a dark plastic bezel with rounded corners (outside it,
+ * transparent: the room shows) around a curved glass tube. On the tube:
+ * soft, slightly blurred pixels; a bright beam per NES line with dark gaps
+ * (wider when brighter); an RGB phosphor pattern per NES pixel (tied to the
+ * picture, so no shimmer in the headset); glow; darker corners; the gray of
+ * unlit glass; and a lamp's reflection on the glass. Premultiplied alpha,
+ * as the UI panel is composited. */
+#ifdef __ANDROID__
+#define FIXNES_SWZ ".bgr" /* see fixnes_init_gl */
+#else
+#define FIXNES_SWZ ".rgb"
+#endif
+
+static void fixnes_init_crt(const char *vs) {
+    const char *fs =
+        PC_GLSL_HEADER
+        "in vec2 v_uv;\n"
+        "out vec4 fragColor;\n"
+        "uniform sampler2D tex;\n"
+        "uniform vec2 out_px;\n" /* viewport size in pixels */
+        "const vec2 SRC = vec2(256.0, 224.0);\n"
+        "const float SCREEN = 0.885;\n" /* the tube's share of the set's front */
+        "float box(vec2 p, vec2 b, float r) {\n"
+        "    vec2 q = abs(p) - b + r;\n"
+        "    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;\n"
+        "}\n"
+        /* crisp NES pixels with soft edges; a TV blurs more across than down */
+        "vec3 nes(vec2 uv) {\n"
+        "    vec2 p = uv * SRC;\n"
+        "    vec2 i = floor(p);\n"
+        "    vec2 f = clamp((p - i - 0.5) * vec2(1.6, 3.0), -0.5, 0.5);\n"
+        "    vec3 c = texture(tex, (i + 0.5 + f) / SRC)" FIXNES_SWZ ";\n"
+        "    return c * c;\n" /* about linear light */
+        "}\n"
+        "void main() {\n"
+        "    vec2 c = v_uv * 2.0 - 1.0;\n" /* the set's front, -1..1, y down */
+        "    float px = 2.0 / min(out_px.x, out_px.y);\n"
+        "    float set_d = box(c, vec2(1.0), 0.16);\n"
+        "    float set_a = 1.0 - smoothstep(-px, px, set_d);\n"
+        /* the tube: curved glass bulging out */
+        "    vec2 s = c / SCREEN;\n"
+        "    s *= 1.0 + vec2(0.035, 0.05) * (s.yx * s.yx);\n"
+        "    float tube_d = box(s, vec2(1.0), 0.13);\n"
+        "    float tube_a = 1.0 - smoothstep(-px, px, tube_d);\n"
+        "    vec2 su = clamp(s * 0.5 + 0.5, 0.0, 1.0);\n"
+        "    vec3 col = nes(su);\n"
+        "    vec2 o = 1.25 / SRC;\n"
+        "    vec3 glow = (nes(su + vec2(o.x, 0.0)) + nes(su - vec2(o.x, 0.0))\n"
+        "               + nes(su + vec2(0.0, o.y)) + nes(su - vec2(0.0, o.y))) * 0.25;\n"
+        /* one beam per NES line, wider when brighter */
+        "    float lum = dot(col, vec3(0.3, 0.6, 0.1));\n"
+        "    float w = mix(0.22, 0.42, sqrt(lum));\n"
+        "    float l = fract(su.y * SRC.y) - 0.5;\n"
+        "    float beam = exp(-0.5 * (l * l) / (w * w));\n"
+        /* phosphor stripes, three per NES pixel */
+        "    float ph = su.x * SRC.x * 6.2831853;\n"
+        "    vec3 mask = 0.8 + 0.2 * cos(ph - vec3(0.0, 2.0943951, 4.1887902));\n"
+        "    col = col * mask * beam * 1.7 + glow * 0.22;\n"
+        /* darker toward the corners, and in the tube's rim */
+        "    float v = su.x * su.y * (1.0 - su.x) * (1.0 - su.y);\n"
+        "    col *= pow(clamp(16.0 * v, 0.0, 1.0), 0.22);\n"
+        "    col *= mix(0.45, 1.0, smoothstep(0.0, 0.07, -tube_d));\n"
+        "    col = sqrt(col);\n"
+        /* unlit glass is gray-green, not black */
+        "    col += vec3(0.020, 0.026, 0.024);\n"
+        /* a lamp behind you, reflected on the glass: a soft glare at the top
+         * left and a faint streak across it */
+        "    float glare = smoothstep(0.75, 0.0, length((s - vec2(-0.5, -0.62)) * vec2(0.85, 1.5)));\n"
+        "    float streak = smoothstep(0.09, 0.0, abs(dot(s, vec2(0.74, 0.67)) + 0.78))\n"
+        "                 * smoothstep(0.3, -0.5, s.y);\n"
+        "    col += vec3(0.95, 0.97, 1.0) * (glare * 0.075 + streak * 0.05);\n"
+        /* the plastic bezel: dark, lit from above, with a lip at the glass */
+        "    float shade = 0.85 + 0.3 * (0.5 - 0.5 * c.y);\n"
+        "    vec3 bezel = vec3(0.085, 0.08, 0.075) * shade;\n"
+        "    bezel += vec3(0.05) * smoothstep(0.05, 0.0, tube_d) * (1.0 - tube_a);\n"
+        "    bezel *= mix(0.6, 1.0, smoothstep(0.0, -0.03, set_d));\n"
+        "    vec3 rgb = mix(bezel, col, tube_a);\n"
+        "    fragColor = vec4(rgb * set_a, set_a);\n"
+        "}\n";
+
+    GLuint v = fixnes_compile_shader(GL_VERTEX_SHADER, vs);
+    GLuint f = fixnes_compile_shader(GL_FRAGMENT_SHADER, fs);
+    GLint ok = 0;
+
+    fixnes_crt_shader = glCreateProgram();
+    glAttachShader(fixnes_crt_shader, v);
+    glAttachShader(fixnes_crt_shader, f);
+    glLinkProgram(fixnes_crt_shader);
+    glDeleteShader(v);
+    glDeleteShader(f);
+    glGetProgramiv(fixnes_crt_shader, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        char buf[512];
+        glGetProgramInfoLog(fixnes_crt_shader, sizeof(buf), NULL, buf);
+        printf("[fixNES] TV shader link error: %s\n", buf);
+        glDeleteProgram(fixnes_crt_shader);
+        fixnes_crt_shader = 0; /* the plain picture instead */
+        return;
+    }
+    fixnes_crt_tex = glGetUniformLocation(fixnes_crt_shader, "tex");
+    fixnes_crt_out = glGetUniformLocation(fixnes_crt_shader, "out_px");
 }
 
 static void fixnes_init_gl(void) {
@@ -166,6 +276,8 @@ static void fixnes_init_gl(void) {
     glBindVertexArray(0);
 
     fixnes_tex_uniform = glGetUniformLocation(fixnes_shader, "tex");
+
+    fixnes_init_crt(vs);
 
     glGenTextures(1, &fixnes_texture);
     glBindTexture(GL_TEXTURE_2D, fixnes_texture);
@@ -414,6 +526,39 @@ void pc_fixnes_render_frame(uint16_t *fb) {
                  GL_RGB, GL_UNSIGNED_SHORT_5_6_5_REV, fb + 256 * 8);
 #endif
 
+    /* VR room: the TV, over the room (the panel stays see-through around it) */
+    if (g_pc_nes_in_room && fixnes_crt_shader && pc_vr_active()) {
+        int ui_w = g_pc_target_w;
+        int ui_h = g_pc_target_h;
+        int tv_w = ui_w * 94 / 100;
+        int tv_h = tv_w * 3 / 4;
+
+        if (tv_h > ui_h * 94 / 100) {
+            tv_h = ui_h * 94 / 100;
+            tv_w = tv_h * 4 / 3;
+        }
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glDisable(GL_SCISSOR_TEST);
+        glViewport((ui_w - tv_w) / 2, (ui_h - tv_h) / 2, tv_w, tv_h);
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_BLEND);
+        glDisable(GL_CULL_FACE);
+        glUseProgram(fixnes_crt_shader);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, fixnes_texture); /* the upload used whatever unit was active */
+        glUniform1i(fixnes_crt_tex, 0);
+        glUniform2f(fixnes_crt_out, (float)tv_w, (float)tv_h);
+        glBindVertexArray(fixnes_vao);
+        glDrawArrays(GL_TRIANGLES, 0, 6);
+        glBindVertexArray(0);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        pc_vr_nes_end_draw();
+        pc_gx_restore_after_nes(); /* the room's GX draws on after this */
+        return;
+    }
+
     /* 0 = stretch to window, 1 = centered 4:3 with pillar/letterbox. */
     int win_w = g_pc_target_w;
     int win_h = g_pc_target_h;
@@ -453,4 +598,34 @@ void pc_fixnes_render_frame(uint16_t *fb) {
     glViewport(0, 0, win_w, win_h);
 
     pc_vr_nes_end_draw();
+}
+
+/* VR room (pc_nes_room.c): the NES keeps its own 60.1 Hz while the headset
+ * runs at its rate. How many NES frames are due since the last call; reset
+ * starts the clock. Behind by more than a few frames (a hitch, a loading
+ * pause), the NES skips ahead instead of rushing to catch up. */
+int pc_fixnes_frames_due(int reset) {
+    static Uint64 last;
+    static double owed;
+    const double nes_hz = 60.0988;
+    Uint64 now = SDL_GetPerformanceCounter();
+    int n;
+
+    if (reset || last == 0) {
+        last = now;
+        owed = 1.0; /* a picture at once */
+    } else {
+        owed += (double)(now - last) * nes_hz / (double)SDL_GetPerformanceFrequency();
+        last = now;
+    }
+    if (owed > 4.0) owed = 1.0;
+    n = (int)owed;
+    owed -= n;
+    return n;
+}
+
+/* The panel is cleared every headset frame: draw the last NES picture again
+ * when no NES frame was due. */
+void pc_fixnes_render_last(void) {
+    if (fixnes_initialized) pc_fixnes_render_frame(textureImage);
 }

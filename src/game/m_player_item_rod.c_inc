@@ -362,6 +362,9 @@ static void Player_actor_Item_draw_rod(ACTOR* actor, GAME* game) {
     cKF_SkeletonInfo_R_c* keyf;
     Mtx* item_mtx;
     GRAPH* graph;
+#ifdef TARGET_PC
+    int vr_rod = FALSE;
+#endif
 
     item_mtx = player->item_work_mtx[play->game.frame_counter % 2];
     graph = play->game.graph;
@@ -373,11 +376,14 @@ static void Player_actor_Item_draw_rod(ACTOR* actor, GAME* game) {
     {
         float hand[12];
         if (pc_vr_hand_tool_mtx(hand)) {
-            /* Both rod skeletons point along hand +Z, but their authored
-             * bend lies in X/Z. Roll around the shaft so a controller-held
-             * rod flexes downward in Y/Z; the virtual cast tip stays on the same ray.
-             * The tip callback below keeps the line on the visible rod. */
-            Matrix_RotateZ(0x4000, MTX_MULT);
+            pc_fish_draw_reel(actor, game); /* the reel, in the hand's frame */
+            /* The rod held in the hand bends with its line's pull, toward
+             * the line (pc_fish_rod_update): set here for this draw's hand,
+             * drawn by pc_fish_rod_joint in place of the game's animation.
+             * The virtual cast tip stays on the same ray; the tip callback
+             * below keeps the line on the visible rod. */
+            pc_fish_rod_pose(hand);
+            vr_rod = TRUE;
         }
     }
 #endif
@@ -392,8 +398,18 @@ static void Player_actor_Item_draw_rod(ACTOR* actor, GAME* game) {
 
         CLOSE_POLY_OPA_DISP(graph);
 
+#ifdef TARGET_PC
+        cKF_Si3_draw_R_SV(game, keyf, item_mtx, vr_rod ? pc_fish_rod_joint : NULL, Player_actor_Item_draw_rod_After,
+                          &player->actor_class);
+#else
         cKF_Si3_draw_R_SV(game, keyf, item_mtx, NULL, Player_actor_Item_draw_rod_After, &player->actor_class);
+#endif
         player->item_rod_top_pos_set = TRUE;
+#ifdef TARGET_PC
+        if (vr_rod) {
+            pc_fish_draw_line(actor, game); /* from the tip just found */
+        }
+#endif
     }
 
     player->balloon_start_pos_set_flag = FALSE;

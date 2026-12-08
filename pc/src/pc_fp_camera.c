@@ -29,8 +29,12 @@ int g_pc_item_main_index_now = -1;
 /* Swingable ranges from the mPlayer_ITEM_MAIN_* enum (m_player.h:445-471):
  * axe 1, net 2-7 + 9, rod 11-18, shovel 20. The putaway states — NET (8)
  * and ROD (19) — are excluded so a swing can't re-trigger mid-stow. */
+/* VR fishing (m_player_vr_fishing.c_inc) reads the rod's swings itself. */
+int g_pc_fish_vr_rod = 0;
+
 int pc_fp_swingable_equipped(void) {
     int i = g_pc_item_main_index_now;
+    if (g_pc_fish_vr_rod && i >= 11 && i <= 18) return 0;
     return (i >= 1 && i <= 7) || (i == 9) || (i >= 11 && i <= 18) || (i == 20);
 }
 
@@ -160,9 +164,14 @@ static u32 s_body_eye_stamp = (u32)-1000;
 
 void pc_fp_set_body_eye_height(float h) {
     if (!(h > 1.0f) || h > 200.0f) return;
+    extern int g_pc_nes_in_room;
+
     /* follow slowly so the walk cycle doesn't bob the view */
     if ((u32)(pc_frame_counter - s_body_eye_stamp) > 2u) s_body_eye_h = h;
-    else s_body_eye_h += (h - s_body_eye_h) * 0.02f;
+    else if (g_pc_nes_in_room) {
+        /* playing the NES: the idle animation's breathing must not lift and
+         * lower the room around the still TV; the view holds its height */
+    } else s_body_eye_h += (h - s_body_eye_h) * 0.02f;
     s_body_eye_stamp = pc_frame_counter;
 }
 

@@ -2030,6 +2030,29 @@ static void aMR_MessageControl(ACTOR* actorx, GAME* game) {
         }
     }
 
+#ifdef TARGET_PC
+    /* VR: the NES plays in the room; its messages wait until it stops */
+    {
+        static int pc_nes_was_on = FALSE;
+
+        if (pc_nes_room_active()) {
+            pc_nes_was_on = TRUE;
+            return;
+        }
+        if (pc_nes_was_on) {
+            /* On the disc the room is built anew after the game, and its
+             * constructor clears these; the room stayed, so clear them here,
+             * or the save message below never starts and the room keeps
+             * waiting for it with the player held. */
+            pc_nes_was_on = FALSE;
+            my_room->msg_type = 0;
+            my_room->requested_msg_type = 0;
+            my_room->emu_info.request_flag = FALSE;
+            my_room->emu_info.explaination_given_flag = FALSE;
+        }
+    }
+#endif
+
     if ((Common_Get(my_room_message_control_flags) & (1 << 0))) {
         my_room->requested_msg_type = aMR_MSG_STATE_NO_PACK_NO_DATA2;
         my_room->room_msg_flag = TRUE;

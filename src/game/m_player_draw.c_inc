@@ -68,6 +68,7 @@ typedef struct {
     f32 elbow[2][3];    /* solved elbow positions, world */
     f32 reach[2];       /* diagnostics: arm reach and controller distance from the shoulder */
     f32 dist[2];
+    f32 stretch[2];     /* this draw: the arm's length over its own (1: as modelled) */
     int solved;         /* bitmask: arms the IK actually turned this draw */
     f32 chest[3];       /* chest joint origin, world */
     /* Body fitting: the body is scaled so its arms are as long as a person's
@@ -90,9 +91,14 @@ typedef struct {
     f32 hip_local[3];       /* root joint in model space (last draw) */
     int have_hip;
     int seated_logged;
+    /* VR intro train: the pinned hips' place from the actor (world units, last
+     * seated draw), so m_player.c can put the hips on the seat */
+    f32 seat_hip_off[3];
+    int seat_hip_valid;
 } Player_vr_ik_c;
 
 #define PLIK_ARM_REACH_M     0.58f /* shoulder to the middle of the grip */
+#define PLIK_ARM_STRETCH_MAX 1.40f /* reaching further, the arm grows up to this (0.81 m), so the hand stays on the controller */
 #define PLIK_SHOULDER_DROP_M 0.23f /* eyes above the shoulders: sets the camera height */
 #define PLIK_SHOULDER_BACK_M 0.30f /* shoulders behind the eyes: the eye sits at the front of the model's face */
 
@@ -102,6 +108,50 @@ static void PlIK_mtx3(const MtxF* f, f32 m[3][3]) {
     m[0][0] = f->xx; m[0][1] = f->xy; m[0][2] = f->xz;
     m[1][0] = f->yx; m[1][1] = f->yy; m[1][2] = f->yz;
     m[2][0] = f->zx; m[2][1] = f->zy; m[2][2] = f->zz;
+}
+
+/* Current matrix *= the affine map that scales by s along the unit vector
+ * w through the point c (all in the current frame) and leaves the other
+ * directions alone: a bone grows longer, not thicker. */
+static void PlIK_mult_axis_scale(const f32 w[3], f32 s, const f32 c[3]) {
+    MtxF x;
+    f32 l[3][3];
+    int i, j;
+
+    for (i = 0; i < 3; i++) {
+        for (j = 0; j < 3; j++) {
+            l[i][j] = (i == j ? 1.0f : 0.0f) + (s - 1.0f) * w[i] * w[j];
+        }
+    }
+    x.xx = l[0][0]; x.xy = l[0][1]; x.xz = l[0][2];
+    x.yx = l[1][0]; x.yy = l[1][1]; x.yz = l[1][2];
+    x.zx = l[2][0]; x.zy = l[2][1]; x.zz = l[2][2];
+    /* c stays where it is: t = c - L c */
+    x.xw = c[0] - (l[0][0] * c[0] + l[0][1] * c[1] + l[0][2] * c[2]);
+    x.yw = c[1] - (l[1][0] * c[0] + l[1][1] * c[1] + l[1][2] * c[2]);
+    x.zw = c[2] - (l[2][0] * c[0] + l[2][1] * c[1] + l[2][2] * c[2]);
+    x.wx = x.wy = x.wz = 0.0f;
+    x.ww = 1.0f;
+    Matrix_mult(&x, MTX_MULT);
+}
+
+/* The bone bone_local of a joint turned by rot, as a unit vector in the
+ * parent frame. FALSE: no length. */
+static int PlIK_bone_dir(const s_xyz* rot, const f32 bone_local[3], f32 out[3]) {
+    f32 r[3][3];
+    f32 l = sqrtf(bone_local[0] * bone_local[0] + bone_local[1] * bone_local[1] + bone_local[2] * bone_local[2]);
+    int i;
+
+    if (l < 1e-4f) return FALSE;
+    Matrix_push();
+    Matrix_mult(&MtxF_clear, MTX_LOAD);
+    Matrix_softcv3_mult(&ZeroVec, (s_xyz*)rot);
+    PlIK_mtx3(get_Matrix_now(), r);
+    Matrix_pull();
+    for (i = 0; i < 3; i++) {
+        out[i] = (r[i][0] * bone_local[0] + r[i][1] * bone_local[1] + r[i][2] * bone_local[2]) / l;
+    }
+    return TRUE;
 }
 
 static void PlIK_mul(f32 a[3][3], f32 b[3][3], f32 out[3][3]) {
@@ -257,14 +307,19 @@ static void PlIK_aim_joint(s_xyz* rot, const xyz_t* trans, const f32 bone_local[
 }
 
 /* Two-bone solve for one arm at its upper-arm joint (current matrix = arm
- * base). Leaves the elbow in Player_vr_ik.elbow and clamps the target to the
- * arm's reach. */
+ * base). Leaves the elbow in Player_vr_ik.elbow. The cartoon body's arm is
+ * short (the body is sized to PLIK_ARM_REACH_M): reaching further, the whole
+ * arm, from the shoulder, is scaled up (to PLIK_ARM_STRETCH_MAX) so the hand
+ * still meets the controller; only beyond that is the target clamped. */
 static void PlIK_arm_upper(cKF_SkeletonInfo_R_c* kf, int arm, int joint_no, s_xyz* rot, xyz_t* trans) {
     MtxF* parent = get_Matrix_now();
     cKF_Joint_R_c* joints = kf->skeleton->joint_table;
     f32 p[3][3], b1[3], b2[3], sh[3], d_vec[3], pole[3], out[3], elbow[3];
     f32 scale, l1, l2, d, a, h, k;
+    f32 stretch = 1.0f;
     f32* tgt = Player_vr_ik.target[arm];
+
+    Player_vr_ik.stretch[arm] = 1.0f;
 
     PlIK_mtx3(parent, p);
     scale = sqrtf(p[0][0] * p[0][0] + p[1][0] * p[1][0] + p[2][0] * p[2][0]);
@@ -292,7 +347,15 @@ static void PlIK_arm_upper(cKF_SkeletonInfo_R_c* kf, int arm, int joint_no, s_xy
         Player_vr_ik.mask &= ~(1 << arm);
         return;
     }
-    /* out of reach: aim straight at it; too close: keep a little bend */
+    /* out of reach: the arm grows to it (to a point), then aims straight at
+     * it; too close: keep a little bend */
+    if (d > (l1 + l2) * 0.999f) {
+        stretch = d / ((l1 + l2) * 0.999f);
+        if (stretch > PLIK_ARM_STRETCH_MAX) stretch = PLIK_ARM_STRETCH_MAX;
+        l1 *= stretch;
+        l2 *= stretch;
+        Player_vr_ik.reach[arm] = l1 + l2;
+    }
     if (d > (l1 + l2) * 0.999f) d = (l1 + l2) * 0.999f;
     if (d < fabsf(l1 - l2) + 0.05f * (l1 + l2)) d = fabsf(l1 - l2) + 0.05f * (l1 + l2);
     tgt[0] = sh[0] + d_vec[0] * d;
@@ -326,13 +389,57 @@ static void PlIK_arm_upper(cKF_SkeletonInfo_R_c* kf, int arm, int joint_no, s_xy
     Player_vr_ik.solved |= 1 << arm;
 
     PlIK_aim_joint(rot, trans, b1, elbow);
+    Player_vr_ik.stretch[arm] = stretch;
+    if (stretch > 1.0f) {
+        /* the upper arm longer along its bone, about the shoulder, no
+         * thicker: P X T R with X = T(t) R S R^-1 T(-t) is P T R S (the
+         * joint's matrix push came before this callback, so it ends with
+         * the arm). The forearm undoes S first (PlIK_arm_lower). */
+        f32 w[3];
+        f32 c[3];
+
+        c[0] = trans->x;
+        c[1] = trans->y;
+        c[2] = trans->z;
+        if (PlIK_bone_dir(rot, b1, w)) {
+            PlIK_mult_axis_scale(w, stretch, c);
+        }
+    }
 }
 
 static void PlIK_arm_lower(cKF_SkeletonInfo_R_c* kf, int arm, s_xyz* rot, xyz_t* trans) {
     f32 b2[3];
+    f32 s = Player_vr_ik.stretch[arm];
 
     PlIK_forearm(kf, arm, b2);
+    if (s > 1.0f) {
+        /* The parent (the upper arm) is drawn stretched by s along its
+         * bone u (the elbow's offset b1): P T R S. This joint must not
+         * inherit S (a bent forearm would shear), but its elbow moves out
+         * to s b1: current *= S^-1 T((s-1) b1), which gives
+         * P T R T(s b1) for this joint's own T(b1). */
+        f32 b1[3] = { trans->x, trans->y, trans->z };
+        f32 l = sqrtf(b1[0] * b1[0] + b1[1] * b1[1] + b1[2] * b1[2]);
+
+        if (l > 1e-4f) {
+            f32 u[3] = { b1[0] / l, b1[1] / l, b1[2] / l };
+            f32 e[3] = { b1[0], b1[1], b1[2] };
+            f32 o[3] = { 0.0f, 0.0f, 0.0f };
+
+            PlIK_mult_axis_scale(u, 1.0f / s, o);
+            Matrix_translate(e[0] * (s - 1.0f), e[1] * (s - 1.0f), e[2] * (s - 1.0f), MTX_MULT);
+        }
+    }
     PlIK_aim_joint(rot, trans, b2, Player_vr_ik.target[arm]);
+    if (s > 1.0f) {
+        /* the forearm longer along its own bone, about the elbow */
+        f32 w[3];
+        f32 c[3] = { trans->x, trans->y, trans->z };
+
+        if (PlIK_bone_dir(rot, b2, w)) {
+            PlIK_mult_axis_scale(w, s, c);
+        }
+    }
 }
 
 /* VR first person: the character's hands are drawn at half size. A hand is
@@ -358,6 +465,9 @@ typedef struct {
     Vtx* vtx;  /* the forearm's own vertex load (the last in the list) */
     int count;
     int state; /* 0 not built, 1 built, -1 left as it is */
+    int vtx_cmd; /* in dl: the forearm's vertex load */
+    int end;     /* in dl: the end */
+    f32 pivot[3]; /* the wrist ring's centre */
     Gfx dl[PLIK_HAND_MAX_CMDS];
     Vtx out[PLIK_HAND_MAX_VTX];
 } PlIK_hand_c;
@@ -435,10 +545,55 @@ static Gfx* PlIK_small_hand(Gfx* src) {
         h->dl[i] = src[i];
     }
     gSPVertex(&h->dl[vtx_cmd], h->out, h->count, (int)((src[vtx_cmd].words.w0 >> 1) & 0x7F) - h->count);
+    h->vtx_cmd = vtx_cmd;
+    h->end = end;
+    for (k = 0; k < 3; k++) h->pivot[k] = pivot[k];
     h->state = 1;
     printf("[VRIK] hand list %p: %d hand vertices drawn at x%.2f about the wrist\n", (void*)src, h->count - ring,
            PLIK_HAND_SCALE);
     return h->dl;
+}
+
+/* A stretched forearm (PlIK_arm_lower) would stretch the hand at its end as
+ * well: for this draw, the hand's vertices are drawn pulled back toward the
+ * wrist along the forearm's bone u (forearm frame) by 1/s, so under the
+ * stretch the hand keeps its shape, at the end of the longer arm. */
+static Gfx* PlIK_stretch_hand(GAME* game, Gfx* dl, f32 s, const f32 bone[3]) {
+    PlIK_hand_c* h = NULL;
+    Gfx* g;
+    Vtx* v;
+    f32 u[3];
+    f32 l = sqrtf(bone[0] * bone[0] + bone[1] * bone[1] + bone[2] * bone[2]);
+    int i, k;
+
+    if (s <= 1.0f || dl == NULL || l < 1e-4f) return dl;
+    for (i = 0; i < PLIK_HAND_LISTS; i++) {
+        if (PlIK_hands[i].state > 0 && PlIK_hands[i].dl == dl) {
+            h = &PlIK_hands[i];
+            break;
+        }
+    }
+    if (h == NULL) return dl;
+    for (k = 0; k < 3; k++) u[k] = bone[k] / l;
+    g = GRAPH_ALLOC_TYPE(game->graph, Gfx, h->end + 1);
+    v = GRAPH_ALLOC_TYPE(game->graph, Vtx, h->count);
+    if (g == NULL || v == NULL) return dl;
+    for (i = 0; i < h->count; i++) {
+        v[i] = h->out[i];
+        if (h->vtx[i].v.ob[0] >= PLIK_WRIST_X) {
+            f32 d[3];
+            f32 along;
+
+            for (k = 0; k < 3; k++) d[k] = h->out[i].v.ob[k] - h->pivot[k];
+            along = d[0] * u[0] + d[1] * u[1] + d[2] * u[2];
+            for (k = 0; k < 3; k++) {
+                v[i].v.ob[k] = (s16)lroundf(h->pivot[k] + d[k] + (1.0f / s - 1.0f) * along * u[k]);
+            }
+        }
+    }
+    for (i = 0; i <= h->end; i++) g[i] = h->dl[i];
+    gSPVertex(&g[h->vtx_cmd], v, h->count, (int)((h->dl[h->vtx_cmd].words.w0 >> 1) & 0x7F) - h->count);
+    return g;
 }
 
 /* VR first person with arm IK: draw the body (not the head) and bend the arms
@@ -465,6 +620,12 @@ static int Player_actor_draw_Before_FirstPersonIK(GAME* game, cKF_SkeletonInfo_R
         case mPlayer_JOINT_LARM2:
             if (Player_vr_ik.mask & 1) PlIK_arm_lower(kf, 0, rot, pos);
             *gfx_pp = PlIK_small_hand(*gfx_pp);
+            if (Player_vr_ik.mask & 1) {
+                f32 b2[3];
+
+                PlIK_forearm(kf, 0, b2);
+                *gfx_pp = PlIK_stretch_hand(game, *gfx_pp, Player_vr_ik.stretch[0], b2);
+            }
             break;
         case mPlayer_JOINT_RARM1:
             Matrix_Position(pos, (xyz_t*)Player_vr_ik.shoulder[1]);
@@ -474,6 +635,12 @@ static int Player_actor_draw_Before_FirstPersonIK(GAME* game, cKF_SkeletonInfo_R
         case mPlayer_JOINT_RARM2:
             if (Player_vr_ik.mask & 2) PlIK_arm_lower(kf, 1, rot, pos);
             *gfx_pp = PlIK_small_hand(*gfx_pp);
+            if (Player_vr_ik.mask & 2) {
+                f32 b2[3];
+
+                PlIK_forearm(kf, 1, b2);
+                *gfx_pp = PlIK_stretch_hand(game, *gfx_pp, Player_vr_ik.stretch[1], b2);
+            }
             break;
         case mPlayer_JOINT_HEAD:
             Matrix_Position(pos, (xyz_t*)Player_vr_ik.head_joint);
@@ -533,6 +700,10 @@ static int PlIK_load_body_matrix(ACTOR* actorx, cKF_SkeletonInfo_R_c* kf, int se
         hip_local.y = Player_vr_ik.hip_local[1];
         hip_local.z = Player_vr_ik.hip_local[2];
         Matrix_Position(&hip_local, &hip_world);
+        Player_vr_ik.seat_hip_off[0] = hip_world.x - actorx->world.position.x;
+        Player_vr_ik.seat_hip_off[1] = hip_world.y - actorx->world.position.y;
+        Player_vr_ik.seat_hip_off[2] = hip_world.z - actorx->world.position.z;
+        Player_vr_ik.seat_hip_valid = TRUE;
     }
 
     /* yaw: the body faces exactly where the headset looks (snap/smooth
@@ -916,6 +1087,9 @@ static void Player_actor_draw_Normal(ACTOR* actorx, GAME* game) {
 
         if (pc_fp_hide_player()) {
             Player_vr_ik.mask = pc_vr_arm_ik_targets(Player_vr_ik.target);
+            if (Player_vr_ik.mask != 0 && pc_fish_crank_hand_target(Player_vr_ik.target[0])) {
+                Player_vr_ik.mask |= 1; /* the left hand on the reel's knob */
+            }
             arm_ik = Player_vr_ik.mask != 0;
         }
         if (arm_ik) {
@@ -925,8 +1099,10 @@ static void Player_actor_draw_Normal(ACTOR* actorx, GAME* game) {
             Player_vr_ik.shoulder_seen = 0;
             Player_vr_ik.solved = 0;
             Player_vr_ik.fitted = FALSE;
+            extern int Camera2_pc_vr_train_seated(void);
             int seated = now_main_index == mPlayer_INDEX_SITDOWN || now_main_index == mPlayer_INDEX_SITDOWN_WAIT ||
-                         now_main_index == mPlayer_INDEX_STANDUP || moving_in_boat;
+                         now_main_index == mPlayer_INDEX_STANDUP || moving_in_boat ||
+                         Camera2_pc_vr_train_seated(); /* the intro train: seated across from Rover */
 
             if (!PlIK_load_body_matrix(actorx, kf, seated)) {
                 Matrix_RotateY((s16)(pc_fp_camera_yaw() - actorx->shape_info.rotation.y), MTX_MULT);

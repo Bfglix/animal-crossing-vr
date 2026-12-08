@@ -42,6 +42,7 @@
 #ifdef TARGET_PC
 #include "pc_diag.h"
 #include "pc_platform.h"
+#include "pc_nes_room.h"
 extern int pc_vr_active(void);
 #endif
 
@@ -935,6 +936,11 @@ extern void play_main(GAME* game) {
 
     game->doing_point = 0;
     game->doing_point_specific = 0x8C;
+
+#ifdef TARGET_PC
+    /* VR: an NES game played in the room takes the controller */
+    pc_nes_room_update(game);
+#endif
 
     if ((GETREG(HREG, 80) != 10) || (GETREG(HREG, 81) != 0)) {
         Game_play_move(game);

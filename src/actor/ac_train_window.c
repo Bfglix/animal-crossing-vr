@@ -534,11 +534,162 @@ static void aTrainWindow_SetTreeTextureScroll(ACTOR* actor, GAME* game) {
     CLOSE_DISP(*graph);
 }
 
+#ifdef TARGET_PC
+extern int pc_vr_active(void);
+extern int pc_fp_view_is_active(void);
+extern Vtx rom_train_out_v[];
+
+/* VR: the scenery outside the carriage's windows, for a seat inside it.
+ *
+ * The disc built it as a diorama for the camera at the carriage's open back
+ * end looking forward: a sky across the carriage's front end, a cloud slab
+ * slanting up over the left side and a cloud ceiling over the right, and
+ * two tree strips beside the left wall only. Looking out of a window from a
+ * seat, you see past all of their ends, and no sky behind the trees.
+ *
+ * Here the three layers stand as walls parallel to each side of the
+ * carriage, nearest first: the trees (two strips, as on the disc), the
+ * clouds, the sky; each runs far past both ends of the carriage. Each keeps
+ * its texture, its colour, and its texture density along the track, so the
+ * scrolling and its parallax are the disc's. The right side gets the left's
+ * trees in a mirror (drawn again, below). Positions in the model's units
+ * (x 0.05 = world): the carriage's walls are at x 1000 and 4600 (world 50
+ * and 230), its middle at x 2800. */
+#define PC_TW_MID_X 2800
+#define PC_TW_Z0 (-6000) /* world -300 */
+#define PC_TW_Z1 14000   /* world 700 */
+
+typedef struct {
+    s16 x, y, z, s, t;
+} pc_tw_vtx_c;
+
+static const pc_tw_vtx_c pc_tw_vr[32] = {
+    /* sky, left (0-3) and right (4-7): far, its gradient down y. The texture
+     * is 16 rows (t 0..512, clamped): rows 0-14 run from blue at the top to
+     * the near-white horizon, and row 15 is a dark navy, the land under the
+     * disc's trees, which the clamp stretches over everything below it. In a
+     * headset you can look up out of the windows far past the disc's edges,
+     * so the walls run up to y 30000 (world 1500), the clamped top colour
+     * filling the rest; at the bottom they stop at y 900, still in row 14
+     * (t 448), just under the ground below (pc_tw_ground), which takes the
+     * dark band's place: from a seat by a window, looking down, the band
+     * filled the whole lower window. */
+    { -2800, 30000, -12000, 0, -4752 },  { -2800, 900, -12000, 0, 448 },
+    { -2800, 900, 20000, 10240, 448 },   { -2800, 30000, 20000, 10240, -4752 },
+    { 8400, 30000, -12000, 0, -4752 },   { 8400, 900, -12000, 0, 448 },
+    { 8400, 900, 20000, 10240, 448 },    { 8400, 30000, 20000, 10240, -4752 },
+    /* the tunnel (8-15): as on the disc */
+    { 0 }, { 0 }, { 0 }, { 0 }, { 0 }, { 0 }, { 0 }, { 0 },
+    /* clouds, left (16-19) and right (20-23): t runs along the track, as
+     * the disc's (about 0.69 t per source unit), and scrolls */
+    { -1600, 4400, 16000, 0, 0 },       { -1600, 4400, -8000, 0, 16560 },
+    { -1600, 1200, -8000, 2048, 16560 }, { -1600, 1200, 16000, 2048, 0 },
+    { 7200, 1200, 16000, 2048, 0 },     { 7200, 1200, -8000, 2048, 16560 },
+    { 7200, 4400, -8000, 0, 16560 },     { 7200, 4400, 16000, 0, 0 },
+    /* trees, far (24-27) and near (28-31) strips beside the left wall; s
+     * along the track as the disc's (0.64 and 0.32 per source unit) */
+    { -400, 600, PC_TW_Z1, 0, 1024 },     { -400, 600, PC_TW_Z0, 12800, 1024 },
+    { -400, 2000, PC_TW_Z1, 0, 0 },       { -400, 2000, PC_TW_Z0, 12800, 0 },
+    { 500, 1000, PC_TW_Z1, 0, 1024 },     { 500, 1000, PC_TW_Z0, 6400, 1024 },
+    { 500, 2200, PC_TW_Z1, 0, 0 },        { 500, 2200, PC_TW_Z0, 6400, 0 },
+};
+
+/* VR: the ground on each side, at the foot of the near trees (y 1000, world
+ * 50; the floor is at world 40 and the window sills at 70), from the
+ * carriage's wall out to the sky, where it meets the sky's horizon colour.
+ * Shaded from a muted olive by the train to nearly the sky's horizon colour
+ * out at the sky, lit and fogged as the sky is: a dark olive read as a black
+ * void under an evening light. */
+#define PC_TW_GROUND_Y 1000
+
+static Vtx pc_tw_ground_v[8];
+
+static Gfx pc_tw_ground_model[] = {
+    gsSPTexture(0, 0, 0, G_TX_RENDERTILE, G_OFF),
+    gsDPSetCombineLERP(SHADE, 0, PRIMITIVE, 0, 0, 0, 0, 1, 0, 0, 0, COMBINED, 0, 0, 0, COMBINED),
+    gsDPSetRenderMode(G_RM_FOG_SHADE_A, G_RM_AA_ZB_OPA_SURF2),
+    gsSPLoadGeometryMode(G_ZBUFFER | G_SHADE | G_CULL_BACK | G_FOG | G_SHADING_SMOOTH | G_DECAL_LEQUAL),
+    gsSPVertex(pc_tw_ground_v, 8, 0),
+    /* facing up: left 0-3, right 4-7 */
+    gsSPNTrianglesInit_5b(4, 0, 2, 1, 0, 3, 2, 4, 5, 6),
+    gsSPNTriangles_5b(4, 6, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+    gsSPEndDisplayList(),
+};
+
+static void pc_tw_ground_init(void) {
+    /* x, z and colour of each corner: by the train, then out at the sky */
+    static const s16 xz[8][2] = {
+        { 1000, -12000 },  { 1000, 20000 },  { -2800, 20000 }, { -2800, -12000 },
+        { 4600, -12000 },  { 4600, 20000 },  { 8400, 20000 },  { 8400, -12000 },
+    };
+    static const u8 near_rgb[3] = { 140, 150, 100 };
+    static const u8 far_rgb[3] = { 225, 225, 195 };
+    int i;
+
+    for (i = 0; i < 8; i++) {
+        int is_far = (xz[i][0] == -2800 || xz[i][0] == 8400);
+        const u8* rgb = is_far ? far_rgb : near_rgb;
+
+        pc_tw_ground_v[i].v.ob[0] = xz[i][0];
+        pc_tw_ground_v[i].v.ob[1] = PC_TW_GROUND_Y;
+        pc_tw_ground_v[i].v.ob[2] = xz[i][1];
+        pc_tw_ground_v[i].v.flag = 0;
+        pc_tw_ground_v[i].v.tc[0] = 0;
+        pc_tw_ground_v[i].v.tc[1] = 0;
+        pc_tw_ground_v[i].v.cn[0] = rgb[0];
+        pc_tw_ground_v[i].v.cn[1] = rgb[1];
+        pc_tw_ground_v[i].v.cn[2] = rgb[2];
+        pc_tw_ground_v[i].v.cn[3] = 255;
+    }
+}
+
+/* Put the VR layout in, or the disc's back (flat views keep the disc's). */
+static void pc_tw_layers(int vr) {
+    static Vtx disc[32];
+    static int saved = FALSE;
+    static int now_vr = FALSE;
+    int i;
+
+    if (!saved) {
+        for (i = 0; i < 32; i++) disc[i] = rom_train_out_v[i];
+        pc_tw_ground_init();
+        saved = TRUE;
+    }
+    if (vr == now_vr) return;
+    now_vr = vr;
+    for (i = 0; i < 32; i++) {
+        rom_train_out_v[i] = disc[i];
+        if (vr && (i < 8 || i >= 16)) {
+            rom_train_out_v[i].v.ob[0] = pc_tw_vr[i].x;
+            rom_train_out_v[i].v.ob[1] = pc_tw_vr[i].y;
+            rom_train_out_v[i].v.ob[2] = pc_tw_vr[i].z;
+            rom_train_out_v[i].v.tc[0] = pc_tw_vr[i].s;
+            rom_train_out_v[i].v.tc[1] = pc_tw_vr[i].t;
+        }
+    }
+}
+#endif
+
 static void Train_Window_Actor_draw(ACTOR* actor, GAME* game) {
     GAME_PLAY* play = (GAME_PLAY*)game;
     TRAIN_WINDOW_ACTOR* window = (TRAIN_WINDOW_ACTOR*)actor;
 
     GRAPH* graph = game->graph;
+#ifdef TARGET_PC
+    int pc_vr_seat = pc_vr_active() || pc_fp_view_is_active();
+    Mtx* pc_mirror = NULL;
+
+    pc_tw_layers(pc_vr_seat);
+    if (pc_vr_seat) {
+        /* the left trees again, mirrored across the carriage to the right */
+        Matrix_translate(0.0f, 0.0f, 0.0f, MTX_LOAD);
+        Matrix_scale(0.05f, 0.05f, 0.05f, MTX_MULT);
+        Matrix_translate(PC_TW_MID_X, 0.0f, 0.0f, MTX_MULT);
+        Matrix_scale(-1.0f, 1.0f, 1.0f, MTX_MULT);
+        Matrix_translate(-PC_TW_MID_X, 0.0f, 0.0f, MTX_MULT);
+        pc_mirror = _Matrix_to_Mtx_new(game->graph);
+    }
+#endif
     Matrix_translate(0.0f, 0.0f, 0.0f, MTX_LOAD);
     Matrix_scale(0.05f, 0.05f, 0.05f, MTX_MULT);
 
@@ -558,6 +709,11 @@ static void Train_Window_Actor_draw(ACTOR* actor, GAME* game) {
         gSPDisplayList(NOW_POLY_OPA_DISP++, rom_train_out_tunnel_model);
         aTrainWindow_SetLightPrimColorDetail(game, 0, 0, 0, 127, 255, window->xlu_alpha);
         gSPDisplayList(NOW_POLY_OPA_DISP++, rom_train_out_bgsky_model);
+#ifdef TARGET_PC
+        if (pc_vr_seat) {
+            gSPDisplayList(NOW_POLY_OPA_DISP++, pc_tw_ground_model);
+        }
+#endif
         aTrainWindow_SetLightPrimColorDetail(game, 0, 0, 0, 127, 255, window->xlu_alpha);
         gSPDisplayList(NOW_POLY_XLU_DISP++, rom_train_out_bgcloud_modelT);
         aTrainWindow_SetTreeTextureScroll(actor, game);
@@ -565,6 +721,13 @@ static void Train_Window_Actor_draw(ACTOR* actor, GAME* game) {
             game, GETREG(CRV, CRV_DEBUG_RED_VALUE) - 80, GETREG(CRV, CRV_DEBUG_GREEN_VALUE) - 70,
             GETREG(CRV, CRV_DEBUG_BLUE_VALUE) - 160, GETREG(CRV, CRV_DEBUG_LOD_VALUE) + 27, 255, window->xlu_alpha);
         gSPDisplayList(NOW_POLY_XLU_DISP++, rom_train_out_bgtree_modelT);
+#ifdef TARGET_PC
+        if (pc_mirror != NULL) {
+            gSPMatrix(NOW_POLY_XLU_DISP++, pc_mirror, G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
+            gSPDisplayList(NOW_POLY_XLU_DISP++, rom_train_out_bgtree_modelT);
+            gSPMatrix(NOW_POLY_XLU_DISP++, _Matrix_to_Mtx_new(game->graph), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
+        }
+#endif
         aTrainWindow_SetLightPrimColorDetail(game, 0, 0, 0, window->lod_factor, 255, window->xlu_alpha);
         gSPDisplayList(NOW_POLY_XLU_DISP++, rom_train_out_shineglass_modelT);
     }

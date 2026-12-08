@@ -83,6 +83,8 @@ static int aGYO_anime_frame(aGYO_CTRL_ACTOR* ctrl) {
 #include "pc_vr.h"
 #include "ac_uki.h"
 
+extern int pc_fish_hang_catch(void* uki); /* m_player_vr_fishing.c_inc */
+
 /* Only the current rod's caught fish uses this visual billboard. Its world
  * position still drives the rod, release, collision, and ordinary shadow. */
 static int aGYO_vr_catch_matrix(const aGYO_CTRL_ACTOR* ctrl, GAME_PLAY* play, f32 correction_y, MtxF* out) {
@@ -149,8 +151,32 @@ static void aGYO_actor_draw_fish(GRAPH* graph, aGYO_CTRL_ACTOR* ctrl, GAME* game
     Matrix_mult(&play->billboard_matrix, MTX_MULT);
 #ifdef TARGET_PC
     {
+        static const f32 hang_size[] = { 0.3f, 0.4f, 0.5f, 0.5f, 0.6f, 0.8f, 1.2f, 1.2f };
         MtxF presentation_matrix;
-        if (aGYO_vr_catch_matrix(ctrl, play, aGYO_hosei_y[ctrl->gyo_type], &presentation_matrix)) {
+
+        if (ctrl->draw_type == aGYO_DRAW_TYPE_FISH && pc_fish_hang_catch(ctrl->linked_actor)) {
+            /* VR: the catch hangs from the line by its mouth, and swings
+             * with it (its position is the hook). The model already stands
+             * head up (snout at +Y, tail fin at -Y, its side to +Z); it is
+             * kept upright in the world and turned to face the player only
+             * about the vertical (the camera's billboard tilts it over when
+             * you look down at it). */
+            PLAYER_ACTOR* holder = GET_PLAYER_ACTOR(play);
+            ACTOR* fa = (ACTOR*)ctrl;
+            int size = ctrl->size_type;
+            f32 half;
+            s16 face = 0;
+
+            if (size < 0) size = 0;
+            if (size > 7) size = 7;
+            half = 15.0f * hang_size[size] * (fa->scale.x / 0.01f);
+            if (holder != NULL) {
+                face = atans_table(holder->actor_class.world.position.z - fa->world.position.z,
+                                   holder->actor_class.world.position.x - fa->world.position.x);
+            }
+            Matrix_translate(fa->world.position.x, fa->world.position.y - half, fa->world.position.z, MTX_LOAD);
+            Matrix_RotateY(face, MTX_MULT);
+        } else if (aGYO_vr_catch_matrix(ctrl, play, aGYO_hosei_y[ctrl->gyo_type], &presentation_matrix)) {
             Matrix_put(&presentation_matrix);
         }
     }

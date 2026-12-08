@@ -1,0 +1,305 @@
+/* VR: the dark (or, at night, lit) plane behind a house's door.
+ *
+ * Each house's light joint is a few flat quads, all one colour (black, or
+ * yellow with the lamp on): one behind the door, one inside each side
+ * window, and on some houses one behind the gable window. The door's plane
+ * hangs 1000 source units (10 game units) inside the front wall, and the
+ * disc made it only a little bigger than the door, which was all the
+ * overhead camera ever saw through it. From a headset you look through the
+ * door at an angle and past its edges into the hollow house.
+ *
+ * Here the door's plane takes the front wall's own outline (walls flaring
+ * out toward the eaves, the gable up to the ridge), drawn 300 units inside
+ * every edge but the floor, so it never shows through a wall or the roof.
+ * The outlines below come from the disc's front-wall faces (x = 2000 in the
+ * light joint's frame; the walls are straight from there back past the
+ * plane). The disc's door quad is folded to nothing and the outline is drawn
+ * as a fan in its place, with the door quad's colour; only a copy changes.
+ * The player's fourth house is not here: its door is a closed alcove.
+ *
+ * Nook's Cranny, the tailor and the post office get the same (pc_shop_light
+ * below), from their own front walls.
+ *
+ * Called from cKF_Si3_draw_R_SV for every joint's display list while VR or
+ * first person draws; anything not listed comes back unchanged. */
+
+#include <stdio.h>
+#include <string.h>
+
+extern Gfx obj_s_house1_light_model[], obj_s_house2_light_model[], obj_s_house3_light_model[],
+    obj_s_house4_light_model[], obj_s_house5_light_model[];
+extern Gfx obj_w_house1_light_model[], obj_w_house2_light_model[], obj_w_house3_light_model[],
+    obj_w_house4_light_model[], obj_w_house5_light_model[];
+extern Gfx obj_s_myhome1_light_model[], obj_s_myhome2_light_model[], obj_s_myhome3_light_model[];
+extern Gfx obj_w_myhome1_light_model[], obj_w_myhome2_light_model[], obj_w_myhome3_light_model[];
+extern Vtx obj_s_house1_v[], obj_s_house2_v[], obj_s_house3_v[], obj_s_house4_v[], obj_s_house5_v[];
+extern Vtx obj_w_house1_v[], obj_w_house2_v[], obj_w_house3_v[], obj_w_house4_v[], obj_w_house5_v[];
+extern Vtx obj_s_myhome1_v[], obj_s_myhome2_v[], obj_s_myhome3_v[];
+extern Vtx obj_w_myhome1_v[], obj_w_myhome2_v[], obj_w_myhome3_v[];
+
+#define PC_HL_MODELS 16
+#define PC_HL_MAX_CMDS 24
+#define PC_HL_EXTRA_CMDS 5  /* the fan's triangles */
+#define PC_HL_MAX_VTX 32
+#define PC_HL_OUTLINE_MAX 8
+#define PC_HL_DOOR_X 1000   /* the door plane's depth, source units */
+#define PC_HL_FLOOR_Y 200   /* the door plane reaches down to here */
+
+/* The front wall's outline, inset: count, then (z, y) pairs, in order round
+ * the edge. Generated from the disc's vertex data. */
+static const s16 pc_hl_outline[PC_HL_MODELS][PC_HL_OUTLINE_MAX * 2 + 1] = {
+    { 7, -2695, 7193, -2199, 0, 6199, 0, 6695, 7193, 4757, 11312, 2000, 13609, -757, 11312 }, /* s_house1 */
+    { 5, -2440, 6940, -1698, 0, 5698, 0, 6440, 6940, 2000, 13268 }, /* s_house2 */
+    { 4, -2654, 6720, -1697, 0, 5697, 0, 6654, 6720 }, /* s_house3 */
+    { 7, -2692, 6984, -1697, 0, 5697, 0, 6692, 6984, 5000, 11310, 2000, 13659, -1000, 11310 }, /* s_house4 */
+    { 7, -2686, 6943, -1697, 0, 5697, 0, 6686, 6943, 3487, 11384, 2000, 12433, 513, 11384 }, /* s_house5 */
+    { 7, -2695, 7193, -2199, 0, 6199, 0, 6695, 7193, 4757, 11312, 2000, 13609, -757, 11312 }, /* w_house1 */
+    { 5, -2440, 6940, -1698, 0, 5698, 0, 6440, 6940, 2000, 13268 }, /* w_house2 */
+    { 4, -2654, 6720, -1697, 0, 5697, 0, 6654, 6720 }, /* w_house3 */
+    { 7, -2692, 6984, -1697, 0, 5697, 0, 6692, 6984, 5000, 11310, 2000, 13659, -1000, 11310 }, /* w_house4 */
+    { 7, -2686, 6943, -1697, 0, 5697, 0, 6686, 6943, 3487, 11384, 2000, 12433, 513, 11384 }, /* w_house5 */
+    { 6, -1690, 5898, -1199, 0, 5199, 0, 5690, 5898, 2364, 9700, 1636, 9700 }, /* s_myhome1 */
+    { 6, -2196, 6899, -1950, 0, 5950, 0, 6196, 6899, 2356, 11700, 1644, 11700 }, /* s_myhome2 */
+    { 6, -2172, 7898, -1950, 0, 5950, 0, 6172, 7898, 2306, 12700, 1694, 12700 }, /* s_myhome3 */
+    { 6, -1690, 5898, -1199, 0, 5199, 0, 5690, 5898, 2364, 9700, 1636, 9700 }, /* w_myhome1 */
+    { 6, -2196, 6899, -1950, 0, 5950, 0, 6196, 6899, 2356, 11700, 1644, 11700 }, /* w_myhome2 (as s_myhome2) */
+    { 6, -2172, 7898, -1950, 0, 5950, 0, 6172, 7898, 2306, 12700, 1694, 12700 }, /* w_myhome3 */
+};
+
+typedef struct {
+    Gfx* dl;
+    Vtx* v;
+    int start; /* the light list's one vertex load: v[start], count */
+    int count;
+} pc_hl_model_c;
+
+static Gfx pc_hl_lists[PC_HL_MODELS][PC_HL_MAX_CMDS + PC_HL_EXTRA_CMDS];
+static Vtx pc_hl_vtx[PC_HL_MODELS][PC_HL_MAX_VTX];
+static s8 pc_hl_state[PC_HL_MODELS]; /* 0 not tried, 1 ready, -1 left as it is */
+
+/* The door's four vertices in v[0..n): consecutive, all at the door's
+ * depth, one of them on the floor. -1: not found. */
+static int pc_hl_find_door(const Vtx* v, int n) {
+    int i;
+    int k;
+
+    for (i = 0; i + 4 <= n; i++) {
+        int floor = FALSE;
+
+        for (k = 0; k < 4; k++) {
+            if (v[i + k].v.ob[0] != PC_HL_DOOR_X) break;
+            if (v[i + k].v.ob[1] <= PC_HL_FLOOR_Y) floor = TRUE;
+        }
+        if (k == 4 && floor) return i;
+    }
+    return -1;
+}
+
+/* 0 ready, else why not (for the log) */
+static int pc_hl_prepare(int m, const pc_hl_model_c* md) {
+    Vtx* v = pc_hl_vtx[m];
+    Gfx* g = pc_hl_lists[m];
+    const s16* ol = pc_hl_outline[m];
+    uintptr_t want = (uintptr_t)&md->v[md->start];
+    int k = ol[0];
+    int base = md->count;
+    int load = -1;
+    int end;
+    int door;
+    int i;
+
+    if (k < 3 || base + k > PC_HL_MAX_VTX) return 1;
+    /* the light list's vertex load: a G_VTX of the listed vertices (the
+     * address alone; a runtime-made pointer carries a tag in bit 0) */
+    for (end = 0; end < PC_HL_MAX_CMDS; end++) {
+        g[end] = md->dl[end];
+        if ((md->dl[end].words.w0 >> 24) == G_VTX && ((uintptr_t)md->dl[end].words.w1 & ~(uintptr_t)1) == want) {
+            load = end;
+        }
+        if ((md->dl[end].words.w0 >> 24) == G_ENDDL) break;
+    }
+    if (end == PC_HL_MAX_CMDS) return 2;
+    if (load < 0) return 3;
+
+    for (i = 0; i < base; i++) v[i] = md->v[md->start + i];
+    door = pc_hl_find_door(v, base);
+    if (door < 0) return 4;
+
+    /* the outline, at the door's depth, with its colour */
+    for (i = 0; i < k; i++) {
+        v[base + i] = v[door];
+        v[base + i].v.ob[0] = v[door].v.ob[0];
+        v[base + i].v.ob[1] = ol[2 + i * 2];
+        v[base + i].v.ob[2] = ol[1 + i * 2];
+    }
+    /* the disc's door quad, folded away */
+    for (i = 1; i < 4; i++) v[door + i].v.ob[0] = v[door].v.ob[0], v[door + i].v.ob[1] = v[door].v.ob[1],
+                           v[door + i].v.ob[2] = v[door].v.ob[2];
+    gSPVertex(&g[load], v, base + k, 0);
+
+    /* the fan, before the end */
+    for (i = 1; i + 1 < k; i += 2) {
+        if (i + 2 < k) {
+            gSP2Triangles(&g[end++], base, base + i, base + i + 1, 0, base, base + i + 1, base + i + 2, 0);
+        } else {
+            gSP1Triangle(&g[end++], base, base + i, base + i + 1, 0);
+        }
+    }
+    gSPEndDisplayList(&g[end]);
+    return 0;
+}
+
+/* The shops' door planes. Their light lists are laid out differently from the
+ * houses' (the plane at its own depth, on the diagonal for the tailor, leaning
+ * back for the post office), so each is listed whole: the light list's one
+ * vertex load, the door quad's four vertices in it, and the outline to draw in
+ * its place, (x, y, z) in the light joint's frame. The outline is the front
+ * wall's (Nook's Cranny: the facade at x 3750; the tailor: the gable wall at
+ * x + z = 2000; the post office: x 2044), inset 300 units but along the floor,
+ * at the door plane's depth (the post office's plane stood upright at its foot,
+ * x 1044, 1000 units inside the front, as a house's). The tailor's stands just
+ * behind its front wall instead (x + z = 1830, 120 units in; its doorway is a
+ * see-through part of that wall, and the door swings at most 102 units inside
+ * as it bangs shut), so the doorway shows the colour and not the hollow behind
+ * it. Every point is under the
+ * roof, and inside the walls the VR rear repairs add on the open sides (the
+ * tailor's left, the post office's right), which this list then replaces.
+ * Generated by shop_light_gen.py from the disc's vertex data. */
+extern Gfx obj_s_shop1_light_model[], obj_w_shop1_light_model[];
+extern Gfx obj_s_tailor_light_model[], obj_w_tailor_light_model[];
+extern Gfx obj_s_yubinkyoku_light_model[], obj_w_yubinkyoku_light_model[];
+extern Vtx obj_s_shop1_v[], obj_w_shop1_v[], obj_s_tailor_v[], obj_w_tailor_v[];
+extern Vtx obj_s_yubinkyoku_v[], obj_w_yubinkyoku_v[];
+
+#define PC_SL_MODELS 6
+#define PC_SL_OUTLINE_MAX 5
+
+typedef struct {
+    Gfx* dl;
+    Vtx* v;
+    int start; /* the light list's one vertex load: v[start], count */
+    int count;
+    u8 door[4]; /* the door quad, in the load */
+    int k;      /* the outline's points */
+    s16 outline[PC_SL_OUTLINE_MAX][3];
+} pc_sl_model_c;
+
+static Gfx pc_sl_lists[PC_SL_MODELS][PC_HL_MAX_CMDS + PC_HL_EXTRA_CMDS];
+static Vtx pc_sl_vtx[PC_SL_MODELS][PC_HL_MAX_VTX];
+static s8 pc_sl_state[PC_SL_MODELS];
+
+/* 0 ready, else why not (for the log) */
+static int pc_sl_prepare(int m, const pc_sl_model_c* md) {
+    Vtx* v = pc_sl_vtx[m];
+    Gfx* g = pc_sl_lists[m];
+    uintptr_t want = (uintptr_t)&md->v[md->start];
+    int base = md->count;
+    int k = md->k;
+    int load = -1;
+    int end;
+    int i;
+
+    if (k < 3 || base + k > PC_HL_MAX_VTX) return 1;
+    for (end = 0; end < PC_HL_MAX_CMDS; end++) {
+        g[end] = md->dl[end];
+        if ((md->dl[end].words.w0 >> 24) == G_VTX && ((uintptr_t)md->dl[end].words.w1 & ~(uintptr_t)1) == want) {
+            if (load >= 0) return 5; /* more than one load of it */
+            load = end;
+        }
+        if ((md->dl[end].words.w0 >> 24) == G_ENDDL) break;
+    }
+    if (end == PC_HL_MAX_CMDS) return 2;
+    if (load < 0) return 3;
+    if ((int)((md->dl[load].words.w0 >> 12) & 0xFF) != base) return 4;
+
+    for (i = 0; i < base; i++) v[i] = md->v[md->start + i];
+    /* the outline, with the door's colour, normal and texture place */
+    for (i = 0; i < k; i++) {
+        v[base + i] = v[md->door[0]];
+        v[base + i].v.ob[0] = md->outline[i][0];
+        v[base + i].v.ob[1] = md->outline[i][1];
+        v[base + i].v.ob[2] = md->outline[i][2];
+    }
+    /* the disc's door quad, folded away */
+    for (i = 1; i < 4; i++) {
+        v[md->door[i]].v.ob[0] = v[md->door[0]].v.ob[0];
+        v[md->door[i]].v.ob[1] = v[md->door[0]].v.ob[1];
+        v[md->door[i]].v.ob[2] = v[md->door[0]].v.ob[2];
+    }
+    gSPVertex(&g[load], v, base + k, 0);
+    for (i = 1; i + 1 < k; i += 2) {
+        if (i + 2 < k) {
+            gSP2Triangles(&g[end++], base, base + i, base + i + 1, 0, base, base + i + 1, base + i + 2, 0);
+        } else {
+            gSP1Triangle(&g[end++], base, base + i, base + i + 1, 0);
+        }
+    }
+    gSPEndDisplayList(&g[end]);
+    return 0;
+}
+
+static Gfx* pc_shop_light_widen(Gfx* original) {
+    static const pc_sl_model_c models[PC_SL_MODELS] = {
+        { obj_s_shop1_light_model, obj_s_shop1_v, 4, 8, { 4, 5, 6, 7 }, 4,
+          { { 2689, 125, -3003 }, { 2689, 7575, -3003 }, { 2689, 7575, 7003 }, { 2689, 125, 7003 } } },
+        { obj_w_shop1_light_model, obj_w_shop1_v, 4, 8, { 4, 5, 6, 7 }, 4,
+          { { 2689, 125, -3003 }, { 2689, 7575, -3003 }, { 2689, 7575, 7003 }, { 2689, 125, 7003 } } },
+        { obj_s_tailor_light_model, obj_s_tailor_v, 80, 11, { 0, 1, 2, 3 }, 5,
+          { { -3252, 125, 5082 }, { 4324, 125, -2494 }, { 4324, 7865, -2494 }, { 536, 12600, 1294 },
+            { -3252, 7865, 5082 } } },
+        { obj_w_tailor_light_model, obj_w_tailor_v, 4, 11, { 0, 1, 2, 3 }, 5,
+          { { -3252, 125, 5082 }, { 4324, 125, -2494 }, { 4324, 7865, -2494 }, { 536, 12600, 1294 },
+            { -3252, 7865, 5082 } } },
+        { obj_s_yubinkyoku_light_model, obj_s_yubinkyoku_v, 37, 12, { 0, 1, 2, 3 }, 4,
+          { { 1044, 12300, -3550 }, { 1044, 12300, 7651 }, { 1044, 0, 7407 }, { 1044, 0, -3306 } } },
+        { obj_w_yubinkyoku_light_model, obj_w_yubinkyoku_v, 40, 12, { 0, 1, 2, 3 }, 4,
+          { { 1044, 12300, -3550 }, { 1044, 12300, 7651 }, { 1044, 0, 7407 }, { 1044, 0, -3306 } } },
+    };
+    int m;
+
+    for (m = 0; m < PC_SL_MODELS; m++) {
+        if (original != models[m].dl) continue;
+        if (pc_sl_state[m] == 0) {
+            int why = pc_sl_prepare(m, &models[m]);
+
+            pc_sl_state[m] = why == 0 ? 1 : -1;
+            printf("[ShopLight] model %d: %s (%d)\n", m, why == 0 ? "front wall outline" : "left as on the disc", why);
+        }
+        return pc_sl_state[m] > 0 ? pc_sl_lists[m] : original;
+    }
+    return original;
+}
+
+static Gfx* pc_house_light_widen(Gfx* original) {
+    static const pc_hl_model_c models[PC_HL_MODELS] = {
+        { obj_s_house1_light_model, obj_s_house1_v, 12, 16 },
+        { obj_s_house2_light_model, obj_s_house2_v, 29, 15 },
+        { obj_s_house3_light_model, obj_s_house3_v, 25, 15 },
+        { obj_s_house4_light_model, obj_s_house4_v, 63, 14 },
+        { obj_s_house5_light_model, obj_s_house5_v, 4, 16 },
+        { obj_w_house1_light_model, obj_w_house1_v, 12, 16 },
+        { obj_w_house2_light_model, obj_w_house2_v, 29, 15 },
+        { obj_w_house3_light_model, obj_w_house3_v, 25, 15 },
+        { obj_w_house4_light_model, obj_w_house4_v, 67, 14 },
+        { obj_w_house5_light_model, obj_w_house5_v, 4, 16 },
+        { obj_s_myhome1_light_model, obj_s_myhome1_v, 26, 12 },
+        { obj_s_myhome2_light_model, obj_s_myhome2_v, 62, 12 },
+        { obj_s_myhome3_light_model, obj_s_myhome3_v, 116, 18 },
+        { obj_w_myhome1_light_model, obj_w_myhome1_v, 26, 12 },
+        { obj_w_myhome2_light_model, obj_w_myhome2_v, 62, 12 },
+        { obj_w_myhome3_light_model, obj_w_myhome3_v, 116, 18 },
+    };
+    int m;
+
+    for (m = 0; m < PC_HL_MODELS; m++) {
+        if (original != models[m].dl) continue;
+        if (pc_hl_state[m] == 0) {
+            int why = pc_hl_prepare(m, &models[m]);
+
+            pc_hl_state[m] = why == 0 ? 1 : -1;
+            printf("[HouseLight] model %d: %s (%d)\n", m, why == 0 ? "front wall outline" : "left as on the disc", why);
+        }
+        return pc_hl_state[m] > 0 ? pc_hl_lists[m] : original;
+    }
+    return pc_shop_light_widen(original);
+}

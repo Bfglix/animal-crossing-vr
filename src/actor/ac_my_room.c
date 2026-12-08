@@ -18,6 +18,10 @@
 #include "m_mark_room.h"
 #include "sys_matrix.h"
 #include "m_rcp.h"
+#ifdef TARGET_PC
+#include "pc_nes_room.h"
+#include <stdio.h>
+#endif
 
 enum {
     aMR_ICON_LEAF,

@@ -797,6 +797,7 @@ extern int cKF_SkeletonInfo_R_play(cKF_SkeletonInfo_R_c* keyframe) {
 #include "pc_shop_back.c_inc"
 #include "pc_island_house_back.c_inc"
 #include "pc_bridge_back.c_inc"
+#include "pc_house_light.c_inc"
 
 static Gfx* g_ckf_house_back;
 static cKF_SkeletonInfo_R_c* g_ckf_house_back_owner;
@@ -1302,6 +1303,10 @@ extern void cKF_Si3_draw_SV_R_child(GAME* game, cKF_SkeletonInfo_R_c* keyframe, 
         if (mjoint_m != NULL) {
             Gfx* draw_m = mjoint_m;
 #ifdef TARGET_PC
+            /* a house's door plane, widened to the inner front wall */
+            if (pc_vr_active() || pc_fp_view_is_active()) {
+                draw_m = pc_house_light_widen(draw_m);
+            }
             if (g_ckf_house_back != NULL && g_ckf_house_back_owner == keyframe) {
                 draw_m = pc_tailor_light_for_back(draw_m);
                 draw_m = pc_post_office_light_for_back(draw_m);

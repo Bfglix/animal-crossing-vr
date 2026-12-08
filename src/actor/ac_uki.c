@@ -10,6 +10,14 @@
 #include "sys_matrix.h"
 #include "m_actor_shadow.h"
 
+#ifdef TARGET_PC
+/* m_player_vr_fishing.c_inc: the line at the rod */
+extern int pc_fish_hang_point(void* uki, const xyz_t* prev, xyz_t* out);
+extern int pc_fish_hang_tip(xyz_t* out);
+extern int pc_fish_hang_catch(void* uki);
+extern int pc_fish_landing(void* uki);
+#endif
+
 enum {
     aUKI_PROC_CARRY,
     aUKI_PROC_READY,

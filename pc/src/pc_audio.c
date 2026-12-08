@@ -34,18 +34,36 @@ static u32 ai_dsp_sample_rate = PC_AUDIO_SAMPLE_RATE;
 /* --- Audio producer thread --- */
 static SDL_Thread* audio_producer_thread = NULL;
 static SDL_atomic_t audio_thread_running;
+static SDL_threadID audio_producer_id;
+/* Nap_WaitVsync (sub_sys.c) is waiting for the next frames: make them now,
+ * ahead of the threshold, while the ring has room (half of it at most). */
+static SDL_atomic_t audio_hurry;
 
 static int pc_audio_producer_func(void* data) {
     (void)data;
+    audio_producer_id = SDL_ThreadID();
     while (SDL_AtomicGet(&audio_thread_running)) {
         int fill = pc_audio_get_buffer_fill();
-        if (fill < AUDIO_PRODUCE_THRESHOLD) {
+        if (fill < AUDIO_PRODUCE_THRESHOLD ||
+            (SDL_AtomicGet(&audio_hurry) && fill < RING_BUF_SAMPLES / 2)) {
             pc_audio_process_frame();
         } else {
             SDL_Delay(1);
         }
     }
     return 0;
+}
+
+int pc_audio_producer_running(void) {
+    return audio_producer_thread != NULL && SDL_AtomicGet(&audio_thread_running);
+}
+
+int pc_audio_on_producer_thread(void) {
+    return audio_producer_thread != NULL && SDL_ThreadID() == audio_producer_id;
+}
+
+void pc_audio_hurry(int on) {
+    SDL_AtomicSet(&audio_hurry, on ? 1 : 0);
 }
 
 void pc_audio_start_producer_thread(void) {

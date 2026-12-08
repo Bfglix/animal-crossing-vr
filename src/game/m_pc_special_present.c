@@ -117,10 +117,24 @@ static void pc_sp_make_mail(Mail_c* mail, mActor_name_t item) {
     mail->header.sender.type = mMl_NAME_TYPE_NPC;
 }
 
+int pc_sp_deliver_mail(Mail_c* mail) {
+    mHm_hs_c* home = Save_GetPointer(homes[mHS_get_arrange_idx(Common_Get(player_no) & 3)]);
+    int slot = mMl_chk_mail_free_space(home->mailbox, HOME_MAILBOX_SIZE);
+
+    if (slot != -1) {
+        mMl_copy_mail(&home->mailbox[slot], mail);
+        return PC_SP_MAILBOX;
+    }
+    /* Mailbox full: the post office keeps it and delivers it later. */
+    if (mPO_receipt_proc(mail, mPO_SENDTYPE_MAIL)) {
+        return PC_SP_POST_OFFICE;
+    }
+    return PC_SP_FULL;
+}
+
 int pc_sp_send(int index) {
     static Mail_c mail;
-    mHm_hs_c* home;
-    int slot;
+    int res;
 
     pc_sp_build_list();
     if (index < 0 || index >= pc_sp_num || !pc_sp_ready()) {
@@ -128,23 +142,15 @@ int pc_sp_send(int index) {
     }
 
     pc_sp_make_mail(&mail, pc_sp_items[index]);
-
-    home = Save_GetPointer(homes[mHS_get_arrange_idx(Common_Get(player_no) & 3)]);
-    slot = mMl_chk_mail_free_space(home->mailbox, HOME_MAILBOX_SIZE);
-    if (slot != -1) {
-        mMl_copy_mail(&home->mailbox[slot], &mail);
-        printf("[SpecialPresent] mailed item %04X to the house mailbox (slot %d)\n", pc_sp_items[index], slot);
-        return PC_SP_MAILBOX;
-    }
-
-    /* Mailbox full: the post office keeps it and delivers it later. */
-    if (mPO_receipt_proc(&mail, mPO_SENDTYPE_MAIL)) {
+    res = pc_sp_deliver_mail(&mail);
+    if (res == PC_SP_MAILBOX) {
+        printf("[SpecialPresent] mailed item %04X to the house mailbox\n", pc_sp_items[index]);
+    } else if (res == PC_SP_POST_OFFICE) {
         printf("[SpecialPresent] mailbox full, item %04X held at the post office\n", pc_sp_items[index]);
-        return PC_SP_POST_OFFICE;
+    } else {
+        printf("[SpecialPresent] mailbox and post office full, item %04X not sent\n", pc_sp_items[index]);
     }
-
-    printf("[SpecialPresent] mailbox and post office full, item %04X not sent\n", pc_sp_items[index]);
-    return PC_SP_FULL;
+    return res;
 }
 
 /* --- Gift list paging: 4 gifts per page, then "More..." and "Quit". --- */

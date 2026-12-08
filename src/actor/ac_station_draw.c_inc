@@ -3,6 +3,24 @@ extern Gfx obj_w_shop4_window_model[];
 
 static int aSTA_actor_draw_before(GAME* game, cKF_SkeletonInfo_R_c* keyframe, int joint_idx, Gfx** joint_shape,
                                    u8* joint_flags, void* arg, s_xyz* joint_rot, xyz_t* joint_pos) {
+#ifdef TARGET_PC
+    {
+        /* VR: the mirrored shell copy (c_keyframe.c) leaves out the low L
+         * wall, else reflected and shrunk it stands out of line with the
+         * platform (obj_s_station1.c, pc_station_shell_part) */
+        extern int g_ckf_shell_pass;
+        extern Gfx* pc_station_shell_part(Gfx * dl);
+
+        if (g_ckf_shell_pass && joint_shape != NULL && *joint_shape != NULL) {
+            Gfx* dl = pc_station_shell_part(*joint_shape);
+
+            if (dl == NULL) {
+                return FALSE;
+            }
+            *joint_shape = dl;
+        }
+    }
+#endif
     switch (joint_idx) {
         case 4:
             Matrix_RotateZ(-Common_Get(time.rad_hour), MTX_MULT);

@@ -3489,3 +3489,10 @@ void _pc_load_src_data_model_player_tool_c(void) {
     pc_load_asset("assets/player_tool/tol_fan8_tex_txt.bin", tol_fan8_tex_txt, 0x400, 0x67B160, 0, 0);
 }
 #endif
+#ifdef TARGET_PC
+/* VR fishing's reel (m_player_vr_fishing.c_inc) wears the rod's own texture. */
+void pc_rod_texture(int gold, u16** pal, u8** tex) {
+    *pal = gold ? tol_sao_2_pal : tol_sao_1_pal;
+    *tex = gold ? tol_sao_2_main1_tex_txt : tol_sao_1_main1_tex_txt;
+}
+#endif

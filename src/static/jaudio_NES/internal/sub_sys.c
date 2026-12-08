@@ -12,6 +12,14 @@
 #ifdef TARGET_PC
 #define AUDIO_PORT_CMD_CAPACITY 2048
 #define AUDIO_PORT_CMD_MASK (AUDIO_PORT_CMD_CAPACITY - 1)
+#include <SDL.h>
+/* Audio frames finished with the port's commands taken and the sequences run
+ * on them, counted on the audio producer thread (pc_audio.c): Nap_WaitVsync
+ * waits on it. */
+static SDL_atomic_t pc_nap_frames_done;
+extern int pc_audio_producer_running(void);
+extern int pc_audio_on_producer_thread(void);
+extern void pc_audio_hurry(int on);
 #else
 #define AUDIO_PORT_CMD_CAPACITY 256
 #define AUDIO_PORT_CMD_MASK (AUDIO_PORT_CMD_CAPACITY - 1)
@@ -616,9 +624,31 @@ static void __SetSubParam(sub* subtrack, AudioPort* port) {
 
 extern void Nap_WaitVsync(void) {
 #ifdef TARGET_PC
-    /* On PC, audio runs synchronously on the main thread.
-       Blocking on task_start_mq would deadlock since no separate
-       audio thread is posting messages. */
+    /* The audio runs on its own thread (pc_audio.c), on another core. Wait
+     * until it has finished a whole frame that began after this call: the
+     * commands sent before it have then been taken and the sequences have run
+     * on them, as on the disc, where the audio thread ran ahead of the game
+     * at once. Na_MelodyStart stops a sub-track this way before it writes
+     * new notes over that sub-track's data; without the wait the sequence
+     * could read half-written data and play a stray note (a drum hit, say).
+     * The frame in progress now may have taken the port already, so two. The
+     * producer is hurried meanwhile, so the wait is about a frame's work, not
+     * the buffer's length; it gives up after 100 ms (no audio, a reset). */
+    {
+        int start;
+        Uint32 deadline;
+
+        if (!pc_audio_producer_running() || pc_audio_on_producer_thread()) {
+            return;
+        }
+        start = SDL_AtomicGet(&pc_nap_frames_done);
+        deadline = SDL_GetTicks() + 100;
+        pc_audio_hurry(TRUE);
+        while (SDL_AtomicGet(&pc_nap_frames_done) - start < 2 && !SDL_TICKS_PASSED(SDL_GetTicks(), deadline)) {
+            SDL_Delay(1);
+        }
+        pc_audio_hurry(FALSE);
+    }
     return;
 #else
     Z_osRecvMesg(AG.task_start_mq_p, (OSMesg*)0, OS_MESG_NOBLOCK);
@@ -739,6 +769,11 @@ extern s32 CreateAudioTask(Acmd* cmds, s16* pSamples, u32 nSamples, s32 param_4)
         }
 
         Nas_smzAudioFrame(cmds, &processed_cmds, pSamples, nSamples);
+#ifdef TARGET_PC
+        if (AG.reset_status == 0) {
+            SDL_AtomicIncRef(&pc_nap_frames_done);
+        }
+#endif
 
         return processed_cmds;
     }

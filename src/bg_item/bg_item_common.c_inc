@@ -2561,6 +2561,36 @@ static void bg_item_common_chg_BGDataR(bg_item_common_c* common) {
     }
 }
 
+#ifdef TARGET_PC
+/* VR: the long fence is one picture quad leaning back (its top 6.8 units in
+ * front of its foot, for the overhead camera). Up close it stands upright:
+ * its top two vertices go back over the foot; the disc's values return
+ * outside VR and first person. */
+static void pc_fence_upright(int up) {
+    extern Vtx obj_s_fenceL_v[];
+    extern Vtx obj_w_fenceL_v[];
+    static int state = 0; /* 0 as on the disc, 1 upright */
+    static s16 disc_top_z[2];
+    Vtx* v[2];
+    int i;
+
+    if (up == state) return;
+    v[0] = obj_s_fenceL_v;
+    v[1] = obj_w_fenceL_v;
+    for (i = 0; i < 2; i++) {
+        if (up) {
+            disc_top_z[i] = v[i][1].v.ob[2];
+            v[i][1].v.ob[2] = v[i][0].v.ob[2]; /* the top over the foot */
+            v[i][2].v.ob[2] = v[i][0].v.ob[2];
+        } else {
+            v[i][1].v.ob[2] = disc_top_z[i];
+            v[i][2].v.ob[2] = disc_top_z[i];
+        }
+    }
+    state = up;
+}
+#endif
+
 static void bg_item_common_outPutData(const GAME_PLAY* const play, bg_item_draw_pos_c* const draw_pos, const s16 next, int gfx_idx,
                                       const xyz_t* const pos) {
     Matrix_translate(pos->x, pos->y, pos->z, MTX_LOAD);
@@ -2662,6 +2692,27 @@ static void bg_item_common_classifyitemDataTable(const GAME_PLAY* const play, bg
                         } else {
                             pos.y = (f32)*height_p * 10.0f + block_height;
                         }
+#ifdef TARGET_PC
+                        /* VR: the railway's fences (tile row 4 of the station's
+                         * acre and of every track acre, the station's either
+                         * side of its platform) stand on the tile's centre
+                         * line, their foot 30 units behind the platform's
+                         * track-side edge (z 160 in the acre, the same in all
+                         * three station acres; the track bed ends there too):
+                         * in line with it only from the overhead camera. Up
+                         * close the whole fence line moves onto that edge, so
+                         * it meets the platform's front corners, with no step
+                         * where a station acre meets a track acre. */
+                        extern int pc_fp_view_is_active(void);
+                        if ((*fg_p == FENCE0 || *fg_p == FENCE1) && ut_z == 4 &&
+                            (pc_vr_active() || pc_fp_view_is_active()) &&
+                            mFI_CheckBlockKind_OR(bx, bz, mRF_BLOCKKIND_STATION | mRF_BLOCKKIND_RAILROAD)) {
+                            pos.z -= 30.0f;
+                        }
+                        if (*fg_p == FENCE0) {
+                            pc_fence_upright(pc_vr_active() || pc_fp_view_is_active());
+                        }
+#endif
 
                         before_start = start_idx_tbl[type];
                         diff = before_start - idx;
@@ -3139,6 +3190,10 @@ static void bg_item_common_draw_loop_type1(GRAPH* graph, Gfx** gfx_pp, bg_item_d
 
     while (draw_pos->next_add_cnt != 256) {
         if (draw_pos->cull_flag == FALSE) {
+#ifdef TARGET_PC
+            MtxF pc_model;
+            float pc_shift[2];
+#endif
             Matrix_put(&draw_pos->mtxf);
 #ifdef TARGET_PC
             if (pc_bit_face) {
@@ -3146,6 +3201,12 @@ static void bg_item_common_draw_loop_type1(GRAPH* graph, Gfx** gfx_pp, bg_item_d
                  * translate * yaw * scale: the sprite turns in place */
                 Matrix_RotateY(pc_bit_face_yaw(&draw_pos->mtxf), MTX_MULT);
             }
+            if (pc_bit_tree3d &&
+                pc_tree3d_tile_shift(display_list_table[base_idx + draw_pos->sub_idx], pc_shift)) {
+                /* the solid tree stands on its tile's centre, in its collision */
+                Matrix_translate(pc_shift[0], 0.0f, pc_shift[1], MTX_MULT);
+            }
+            if (pc_bit_tree3d) Matrix_get(&pc_model); /* the fruit faces the eye from here */
 #endif
             gSPMatrix((*gfx_pp)++, _Matrix_to_Mtx_new(graph), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
 #ifdef TARGET_PC
@@ -3162,7 +3223,7 @@ static void bg_item_common_draw_loop_type1(GRAPH* graph, Gfx** gfx_pp, bg_item_d
                 if (pc_tree3d_is_fruit(card)) {
                     /* fruit and coconuts turned to face the headset */
                     gSPDisplayList((*gfx_pp)++,
-                                   pc_tree3d_fruit_facing(graph, card, mat, &draw_pos->mtxf, pc_bit_head));
+                                   pc_tree3d_fruit_facing(graph, card, mat, &pc_model, pc_bit_head));
                 } else {
                     gSPDisplayList((*gfx_pp)++, pc_tree3d_mesh(card, mat, near));
                 }

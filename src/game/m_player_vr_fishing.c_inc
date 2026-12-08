@@ -1,0 +1,1472 @@
+/* VR first person: fishing with your hands, with the rod held at the right
+ * controller (vr_tool_on_hand).
+ *
+ * Cast: hold the right trigger (A), swing the rod and let go. The bobber
+ * flies the way your hand was moving when you let go, farther the faster
+ * you swung (within the game's reach); a slow release casts nothing.
+ * Hook: when the fish bites, yank the rod up. Too early (a nibble) scares
+ * it away, as pressing A does on the disc; A still reels in at any time.
+ * Reel: a simple reel hangs under the rod, its crank on the left. Squeeze
+ * the left grip at the crank's knob and turn it: forward only (the reel's
+ * anti-reverse holds it), it spins on a little when let go, slowed by
+ * friction and more by the line's pull while the bobber is out, and clicks
+ * in both hands as it turns. Turning it drags the floating bobber toward
+ * you, scaring fish off; at your feet the bobber comes back to the rod. A
+ * quarter turn while a fish nibbles or bites is A on the disc: it scares
+ * the nibbler, and lands the biter.
+ *
+ * Needs the controller's velocity (the Quest/PICO backend); without it the
+ * rod works as on the disc.
+ *
+ * The line: drawn from the rod's tip to the bobber. At the rod, the bobber
+ * hangs on it and swings as the rod moves (a weight on a string); a fish
+ * just landed hangs there in its place, head up, until it is put away. */
+
+#define PC_FISH_CAST_MIN_MPS 1.5f    /* slower releases cast nothing */
+#define PC_FISH_CAST_NEAR 45.0f      /* world units: the shortest cast... */
+#define PC_FISH_CAST_FAR 125.0f      /* ...and the longest (past ~130 the bobber drifts back) */
+#define PC_FISH_CAST_PER_MPS 30.0f   /* world units farther per m/s over the minimum */
+#define PC_FISH_CAST_SPREAD 0x2400   /* a cast goes at most ~50 degrees off where you look */
+#define PC_FISH_PEAK_S 0.20f         /* the swing's fastest moment, at most this long before the release */
+#define PC_FISH_YANK_UP_MPS 1.8f     /* hook: the rod hand going up this fast... */
+#define PC_FISH_YANK_MPS 3.0f        /* ...or this fast while also going up */
+#define PC_FISH_YANK_SETTLE_MPS 1.0f /* a yank re-arms when the hand slows below this */
+#define PC_FISH_YANK_DELAY_S 0.35f   /* no yank right after the bobber lands */
+
+/* The reel, in the rod's model units (the tool frame: +Z along the rod,
+ * +Y up, +X to the left; one unit is about a quarter millimetre). */
+#define PC_REEL_Y (-150)
+#define PC_REEL_Z 300
+#define PC_REEL_SPOOL_R 100
+#define PC_REEL_SPOOL_HALF 80
+#define PC_REEL_ARM 240              /* axis to the knob's centre */
+#define PC_REEL_KNOB_X0 140
+#define PC_REEL_KNOB_X1 260
+#define PC_REEL_KNOB_R 45
+#define PC_REEL_GRAB_M 0.08f         /* the left hand this near the knob takes it */
+#define PC_REEL_LINE_M_PER_RAD 0.10f /* line wound per radian of the crank (about 5:1 gearing) */
+#define PC_REEL_HOME 35.0f           /* world units: the bobber this near comes back to the rod */
+#define PC_REEL_OMEGA_MAX 25.0f      /* rad/s */
+#define PC_REEL_DRAG_FREE 2.5f       /* spin slowing per second, empty line... */
+#define PC_REEL_DRAG_LOAD 7.0f       /* ...and with the bobber in the water */
+#define PC_REEL_CLICKS 12            /* ratchet clicks per turn */
+#define PC_REEL_SLIP 0.6f            /* turning back this far, the hand slips round the knob */
+#define PC_HANG_LEN 10.0f            /* world units of line below the tip (~25 cm in first person) */
+#define PC_HANG_GRAVITY 392.0f       /* units/s^2: 9.8 m/s^2 at first person's 0.025 m per unit */
+#define PC_HANG_DAMP 3.5f            /* swing damping, 1/s: a heavy bob settles, no orbiting */
+#define PC_FLY_DRAG 0.25f            /* air drag in flight, 1/s */
+#define PC_THROW_GAIN 65.0f          /* launch speed, units/s per m/s of hand swing (a 2.3 m/s swing lands ~2.5 tiles out) */
+#define PC_THROW_MIN 90.0f
+#define PC_THROW_MAX 300.0f
+#define PC_THROW_LIFT 0.5f           /* sin of the launch's climb (30 degrees) */
+#define PC_LINE_MAX 260.0f           /* units of line on the reel (~6.5 m) */
+#define PC_BOB_R 1.5f                /* the bobber's radius, units */
+#define PC_BOB_BOUNCE 0.22f          /* of the falling speed, back up off the ground */
+#define PC_BOB_BOUNCE_MIN 60.0f      /* units/s: slower landings just stop */
+#define PC_HANG_MAX_V 400.0f         /* units/s, the hanging bob against the tip: no wild yanks */
+#define PC_BOB_ROLL 2.5f             /* rolling friction on the ground, 1/s */
+#define PC_REEL_TRIGGER 150.0f       /* units/s the trigger reels the line in */
+#define PC_HANG_REEL_IN 300.0f       /* units/s the line comes in to PC_HANG_LEN */
+#define PC_LINE_HALF_W 0.12f         /* the line's half width, units */
+
+/* the bobber's procs (ac_uki.c) */
+#define PC_UKI_PROC_CARRY 0
+#define PC_UKI_PROC_WAIT 4
+#define PC_UKI_PROC_TOUCH 6
+#define PC_UKI_PROC_BITE 7
+
+typedef struct {
+    int on;             /* VR fishing this frame: rod at the controller, velocity known */
+    /* cast */
+    int arming;         /* trigger held with the bobber at the rod */
+    f32 peak_v[3];      /* the swing's fastest hand velocity, m/s */
+    f32 peak_speed;
+    f32 peak_age;       /* seconds since it */
+    int cast_ready;     /* frames left for the game to take the cast */
+    int cast_pending;   /* a cast is on its way: Ready_rod aims it */
+    s16 cast_yaw;
+    f32 cast_dist;
+    /* hook */
+    int press;          /* the A of the disc, once: yank, crank or reel home */
+    int yank_latched;
+    f32 relax_time;     /* seconds since the bobber went out */
+    /* reel */
+    f32 angle;          /* the crank, radians, forward = winding */
+    f32 omega;          /* rad/s */
+    int grabbed;
+    f32 grab_off;
+    int left_claim;     /* the left grip is the crank's (pc_grab_update) */
+    f32 click_acc;
+    f32 turn_acc;       /* crank turned during a nibble or bite */
+    int last_uki_proc;
+    f32 ripple_acc;
+    /* the line, with the bobber (or the catch) hanging at the rod */
+    int hang;           /* the rod's tip is known in the hand this frame */
+    int hang_valid;     /* something hangs: p is where */
+    int hang_fish;      /* it is the catch, not the bobber */
+    f32 tip[3];         /* the rod's tip, world */
+    f32 p[3];           /* the hook */
+    f32 pp[3];          /* the hook, a step ago (Verlet) */
+    f32 rope;           /* the line out: shortens to PC_HANG_LEN as it comes in */
+    f32 vel[3];         /* the hook's velocity, units/s */
+    f32 tip_prev[3];
+    f32 tip0[3];        /* the tip at the start of this frame's steps */
+    f32 tip_v[3];       /* the tip's velocity, units/s */
+    int contact;        /* on the ground this substep */
+    int tip_seen;
+    /* thrown: out on the line, flying or on the ground, not yet in water */
+    int free;
+    int spooling;       /* in flight, the line runs out freely */
+    int reeling;        /* the trigger brings it in */
+    int splash;         /* it came down on open water: the game's fishing starts */
+    xyz_t splash_pos;
+    f32 player_y;
+    f32 bob_peak[3];    /* the hanging bob's fastest velocity of late, units/s */
+    f32 bob_peak_speed;
+    f32 bob_peak_age;
+    f32 fly_t;          /* seconds since the throw */
+} pc_fish_c;
+
+static pc_fish_c pc_fish;
+
+static void pc_fish_throw(void);
+
+extern int g_pc_fish_vr_rod; /* pc_fp_camera.c: no swing gesture for this rod */
+extern void pc_rod_texture(int gold, u16** pal, u8** tex); /* player_tool.c */
+
+static f32 pc_fish_wrap(f32 a) {
+    while (a > F_PI) a -= 2.0f * F_PI;
+    while (a < -F_PI) a += 2.0f * F_PI;
+    return a;
+}
+
+/* tool-frame (model) point -> world, with the rod's hand matrix */
+static void pc_fish_tool_to_world(const float h[12], f32 x, f32 y, f32 z, f32 out[3]) {
+    int r;
+
+    for (r = 0; r < 3; r++) {
+        out[r] = h[r * 4 + 0] * x + h[r * 4 + 1] * y + h[r * 4 + 2] * z + h[r * 4 + 3];
+    }
+}
+
+/* world point -> tool frame (the matrix is a rotation times a uniform scale) */
+static void pc_fish_world_to_tool(const float h[12], const f32 p[3], f32 out[3]) {
+    f32 d[3];
+    f32 s2 = h[0] * h[0] + h[4] * h[4] + h[8] * h[8];
+    int c;
+
+    d[0] = p[0] - h[3];
+    d[1] = p[1] - h[7];
+    d[2] = p[2] - h[11];
+    for (c = 0; c < 3; c++) {
+        out[c] = (h[0 + c] * d[0] + h[4 + c] * d[1] + h[8 + c] * d[2]) / s2;
+    }
+}
+
+static int pc_fish_idle_index(int idx) {
+    return idx == mPlayer_INDEX_WAIT || idx == mPlayer_INDEX_WALK || idx == mPlayer_INDEX_RUN ||
+           idx == mPlayer_INDEX_DASH;
+}
+
+static UKI_ACTOR* pc_fish_uki(PLAYER_ACTOR* player) {
+    return (UKI_ACTOR*)player->fishing_rod_actor_p;
+}
+
+/* The release of a held trigger: a cast when the hand was swinging. */
+static void pc_fish_release(void) {
+    f32 h = sqrtf(pc_fish.peak_v[0] * pc_fish.peak_v[0] + pc_fish.peak_v[2] * pc_fish.peak_v[2]);
+    s16 look = pc_fp_camera_yaw();
+    s16 yaw = look;
+    s16 off;
+
+    if (pc_fish.peak_age > PC_FISH_PEAK_S || pc_fish.peak_speed < PC_FISH_CAST_MIN_MPS) {
+        return; /* no swing: nothing */
+    }
+    if (h > 0.5f) {
+        yaw = atans_table(pc_fish.peak_v[2], pc_fish.peak_v[0]);
+        off = (s16)(yaw - look);
+        if (off > PC_FISH_CAST_SPREAD) off = PC_FISH_CAST_SPREAD;
+        if (off < -PC_FISH_CAST_SPREAD) off = -PC_FISH_CAST_SPREAD;
+        yaw = look + off;
+    }
+    pc_fish.cast_yaw = yaw;
+    pc_fish_throw();
+    pc_vr_haptic_pulse(1, 0.5f, 25);
+    printf("[VRFish] throw hand %.1f m/s, tip %.0f units/s, bobber %.0f,%.0f,%.0f units/s\n", pc_fish.peak_speed,
+           sqrtf(pc_fish.tip_v[0] * pc_fish.tip_v[0] + pc_fish.tip_v[1] * pc_fish.tip_v[1] +
+                 pc_fish.tip_v[2] * pc_fish.tip_v[2]),
+           pc_fish.vel[0], pc_fish.vel[1], pc_fish.vel[2]);
+}
+
+/* The bobber, floating with no fish on, is dragged toward the player. */
+static void pc_fish_reel_bobber(ACTOR* actorx, GAME* game, UKI_ACTOR* uki, f32 units) {
+    ACTOR* b = &uki->actor_class;
+    f32 dx = actorx->world.position.x - b->world.position.x;
+    f32 dz = actorx->world.position.z - b->world.position.z;
+    f32 dist = sqrtf(dx * dx + dz * dz);
+    xyz_t next;
+
+    if (dist <= PC_REEL_HOME + units) {
+        pc_fish.press = TRUE; /* home: back to the rod */
+        return;
+    }
+    next = b->world.position;
+    next.x += dx / dist * units;
+    next.z += dz / dist * units;
+    if (!mCoBG_CheckWaterAttribute(mCoBG_Wpos2BgAttribute_Original(next))) {
+        pc_fish.press = TRUE; /* it would leave the water: comes back */
+        return;
+    }
+    b->world.position.x = next.x;
+    b->world.position.z = next.z;
+    uki->uki_pos = b->world.position;
+    pc_fish.ripple_acc += units;
+    if (pc_fish.ripple_acc >= 6.0f) {
+        xyz_t pos = b->world.position;
+
+        pc_fish.ripple_acc = 0.0f;
+        pos.y = mCoBG_GetWaterHeight_File(pos, __FILE__, __LINE__);
+        Common_Get(clip).effect_clip->effect_make_proc(eEC_EFFECT_TURI_HAMON, pos, 1, atans_table(dz, dx), game,
+                                                       EMPTY_NO, 4, 0);
+    }
+    (void)game;
+}
+
+/* The crank: the left hand turns it; then its spin, the ratchet, the line. */
+static void pc_fish_crank(ACTOR* actorx, GAME* game, const float hand[12], f32 dt) {
+    PLAYER_ACTOR* player = (PLAYER_ACTOR*)actorx;
+    UKI_ACTOR* uki = pc_fish_uki(player);
+    f32 scale = pc_vr_world_scale(); /* meters per world unit */
+    f32 o[3], d[3], knob[3], local[3];
+    int tracked = pc_vr_grab_hand_pose(0, o, d);
+    int captured = pc_vr_grab_captured(0);
+    f32 prev = pc_fish.angle;
+    f32 turned;
+    int loaded = uki != NULL && uki->proc != PC_UKI_PROC_CARRY;
+
+    pc_fish_tool_to_world(hand, (PC_REEL_KNOB_X0 + PC_REEL_KNOB_X1) * 0.5f,
+                          PC_REEL_Y + PC_REEL_ARM * cosf(pc_fish.angle),
+                          PC_REEL_Z - PC_REEL_ARM * sinf(pc_fish.angle), knob);
+
+    /* the left grip belongs to the crank near its knob (or while turning it) */
+    pc_fish.left_claim = FALSE;
+    if (tracked && scale > 0.0f) {
+        f32 dx = o[0] - knob[0], dy = o[1] - knob[1], dz = o[2] - knob[2];
+        f32 near = PC_REEL_GRAB_M / scale;
+
+        pc_fish.left_claim = pc_fish.grabbed || (dx * dx + dy * dy + dz * dz) < near * near;
+    }
+
+    if (tracked) {
+        pc_fish_world_to_tool(hand, o, local);
+    }
+    if (!captured || !tracked) {
+        if (pc_fish.grabbed) {
+            pc_fish.grabbed = FALSE; /* let go: it spins on */
+        }
+    } else if (!pc_fish.grabbed && pc_fish.left_claim) {
+        pc_fish.grabbed = TRUE;
+        pc_fish.grab_off = pc_fish_wrap(atan2f(-(local[2] - PC_REEL_Z), local[1] - PC_REEL_Y) - pc_fish.angle);
+        pc_vr_haptic_pulse(0, 0.3f, 15);
+    }
+
+    if (pc_fish.grabbed) {
+        f32 phi = atan2f(-(local[2] - PC_REEL_Z), local[1] - PC_REEL_Y);
+        f32 delta = pc_fish_wrap(phi - pc_fish.grab_off - pc_fish.angle);
+
+        if (delta > 0.0f) {
+            /* the knob follows the hand forward */
+            f32 w = dt > 0.0f ? delta / dt : 0.0f;
+
+            pc_fish.angle += delta;
+            pc_fish.omega += (w - pc_fish.omega) * 0.5f;
+        } else {
+            /* anti-reverse: it holds, and the hand slips round past a point */
+            pc_fish.omega = 0.0f;
+            if (delta < -PC_REEL_SLIP) {
+                pc_fish.grab_off = pc_fish_wrap(phi - pc_fish.angle);
+            }
+        }
+    } else {
+        /* spinning on: friction, and the line's pull when the bobber is out */
+        pc_fish.angle += pc_fish.omega * dt;
+        pc_fish.omega *= expf(-(loaded ? PC_REEL_DRAG_LOAD : PC_REEL_DRAG_FREE) * dt);
+        if (pc_fish.omega < 0.2f) pc_fish.omega = 0.0f;
+    }
+    if (pc_fish.omega > PC_REEL_OMEGA_MAX) pc_fish.omega = PC_REEL_OMEGA_MAX;
+
+    turned = pc_fish.angle - prev;
+    if (pc_fish.angle > 2.0f * F_PI) pc_fish.angle -= 2.0f * F_PI;
+    if (turned <= 0.0f) {
+        return;
+    }
+
+    /* ratchet clicks */
+    pc_fish.click_acc += turned;
+    if (pc_fish.click_acc >= 2.0f * F_PI / PC_REEL_CLICKS) {
+        pc_fish.click_acc = 0.0f;
+        if (pc_fish.grabbed) pc_vr_haptic_pulse(0, 0.18f, 8);
+        pc_vr_haptic_pulse(1, 0.08f, 6);
+    }
+
+    /* the line */
+    if (pc_fish.free && turned > 0.0f) {
+        pc_fish.spooling = FALSE;
+        pc_fish.rope -= turned * PC_REEL_LINE_M_PER_RAD / scale;
+        return;
+    }
+    if (uki == NULL || player->now_main_index != mPlayer_INDEX_RELAX_ROD) {
+        return;
+    }
+    if (uki->proc == PC_UKI_PROC_WAIT) {
+        pc_fish_reel_bobber(actorx, game, uki, turned * PC_REEL_LINE_M_PER_RAD / scale);
+    } else if (uki->proc == PC_UKI_PROC_TOUCH || uki->proc == PC_UKI_PROC_BITE) {
+        pc_fish.turn_acc += turned;
+        if (pc_fish.turn_acc >= 0.5f * F_PI) {
+            pc_fish.turn_acc = 0.0f;
+            pc_fish.press = TRUE;
+        }
+    }
+}
+
+/* Every player update, before the main proc. */
+/* --- The line, and what hangs on it --- */
+
+static int pc_fish_hang_attached(int proc) {
+    return proc == 0 /* carry */ || proc == 8 /* catch */ || proc == 9 /* get */;
+}
+
+/* Open water all round at w, and not far below the player: where the game
+ * lets a bobber float (the disc's own checks for a cast). */
+static int pc_fish_open_water(const xyz_t* w0) {
+    static const f32 add_x[] = { 0.0f, -10.0f, 10.0f, -10.0f, 10.0f };
+    static const f32 add_z[] = { 0.0f, 10.0f, 10.0f, -10.0f, -10.0f };
+    int i;
+
+    for (i = 0; i < 5; i++) {
+        xyz_t w = *w0;
+        f32 arg;
+
+        w.x += add_x[i];
+        w.z += add_z[i];
+        if (mCoBG_GetMoveBgHeight(&arg, &w) != -1 || !mCoBG_CheckWaterAttribute(mCoBG_Wpos2BgAttribute_Original(w))) {
+            return FALSE;
+        }
+        if (mCoBG_GetWaterHeight_File(w, __FILE__, __LINE__) - pc_fish.player_y >= 60.0f) {
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
+/* The thrown bobber meets the ground (a ball: a little bounce, then it
+ * rolls to a stop; a wall turns it back), or water: open water starts the
+ * fishing; a narrow edge of water holds it up like ground. v: this
+ * substep's movement (Verlet), adjusted in place. */
+static void pc_fish_ground(f32 h, f32 v[3]) {
+    xyz_t w;
+    f32 floor_y;
+    int water;
+
+    w.x = pc_fish.p[0];
+    w.y = pc_fish.p[1];
+    w.z = pc_fish.p[2];
+    water = mCoBG_CheckWaterAttribute(mCoBG_Wpos2BgAttribute_Original(w));
+    if (water) {
+        floor_y = mCoBG_GetWaterHeight_File(w, __FILE__, __LINE__);
+        if (pc_fish.p[1] - PC_BOB_R <= floor_y && !pc_fish.reeling && pc_fish_open_water(&w)) {
+            pc_fish.splash = TRUE;
+            pc_fish.splash_pos = w;
+            pc_fish.splash_pos.y = floor_y;
+            return;
+        }
+    } else {
+        floor_y = mCoBG_GetBgY_OnlyCenter_FromWpos(w, 0.0f);
+    }
+    if (pc_fish.p[1] - PC_BOB_R >= floor_y) {
+        return;
+    }
+    /* below the ground: a wall when the ground just behind is much lower */
+    {
+        xyz_t b;
+        f32 back_y;
+
+        b.x = pc_fish.p[0] - v[0];
+        b.y = pc_fish.p[1];
+        b.z = pc_fish.p[2] - v[2];
+        back_y = mCoBG_GetBgY_OnlyCenter_FromWpos(b, 0.0f);
+        if (floor_y - back_y > 6.0f && pc_fish.p[1] - PC_BOB_R < floor_y - 3.0f) {
+            pc_fish.p[0] = b.x;
+            pc_fish.p[2] = b.z;
+            v[0] *= -0.3f;
+            v[2] *= -0.3f;
+            return;
+        }
+    }
+    pc_fish.p[1] = floor_y + PC_BOB_R;
+    if (pc_fish.spooling) {
+        printf("[VRFish] landed on ground %.0f units out, after %.2f s\n", pc_fish.rope, pc_fish.fly_t);
+    }
+    pc_fish.spooling = FALSE; /* landed: the line out is what it took */
+    pc_fish.contact = TRUE;
+    if (v[1] < -PC_BOB_BOUNCE_MIN * h) {
+        v[1] = -v[1] * PC_BOB_BOUNCE;
+    } else {
+        v[1] = 0.0f;
+    }
+    v[0] *= 1.0f - PC_BOB_ROLL * h;
+    v[2] *= 1.0f - PC_BOB_ROLL * h;
+}
+
+/* A weight on a string from the rod's tip: gravity, damping, and the line,
+ * which never stretches (it can go slack). Hanging, it is short; thrown,
+ * it runs out in flight and comes in on the trigger or the crank. */
+static void pc_fish_hang_step(f32 dt) {
+    const int n = 4;
+    f32 h = dt / n;
+    f32 keep = 1.0f - (pc_fish.free ? PC_FLY_DRAG : PC_HANG_DAMP) * h;
+    f32 tv[3]; /* the tip's velocity this frame */
+    int i;
+    int c;
+
+    if (pc_fish.free) {
+        if (pc_fish.reeling) {
+            pc_fish.rope -= PC_REEL_TRIGGER * dt;
+        }
+        if (pc_fish.rope <= PC_HANG_LEN && !pc_fish.spooling) {
+            /* back at the rod: it hangs again */
+            pc_fish.rope = PC_HANG_LEN;
+            pc_fish.free = FALSE;
+            pc_fish.reeling = FALSE;
+            pc_fish.spooling = FALSE;
+        }
+    } else if (pc_fish.rope > PC_HANG_LEN) {
+        pc_fish.rope -= PC_HANG_REEL_IN * dt;
+        if (pc_fish.rope < PC_HANG_LEN) pc_fish.rope = PC_HANG_LEN;
+    }
+    for (c = 0; c < 3; c++) {
+        tv[c] = dt > 0.0f ? (pc_fish.tip[c] - pc_fish.tip0[c]) / dt : 0.0f;
+    }
+    for (i = 0; i < n && !pc_fish.splash; i++) {
+        f32 d[3];
+        f32 v[3];
+        f32 tip[3];
+        f32 len;
+        f32 u = (f32)(i + 1) / (f32)n;
+
+        /* the tip moves once a frame; across the steps it moves smoothly
+         * (all at once, the first step's pull came out n times too hard) */
+        for (c = 0; c < 3; c++) {
+            tip[c] = pc_fish.tip0[c] + (pc_fish.tip[c] - pc_fish.tip0[c]) * u;
+        }
+        for (c = 0; c < 3; c++) {
+            if (pc_fish.free) {
+                v[c] = pc_fish.vel[c] * keep * h; /* air drag */
+            } else {
+                /* hanging: the swing settles against the tip, which may
+                 * carry it anywhere (walking does not leave it trailing) */
+                v[c] = (tv[c] + (pc_fish.vel[c] - tv[c]) * keep) * h;
+            }
+        }
+        v[1] -= PC_HANG_GRAVITY * h * h;
+        for (c = 0; c < 3; c++) {
+            pc_fish.p[c] += v[c];
+        }
+        pc_fish.contact = FALSE;
+        if (pc_fish.free) {
+            pc_fish_ground(h, v);
+        }
+        for (c = 0; c < 3; c++) d[c] = pc_fish.p[c] - tip[c];
+        len = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        if (pc_fish.free && pc_fish.spooling && len > pc_fish.rope) {
+            pc_fish.rope = len < PC_LINE_MAX ? len : PC_LINE_MAX; /* the reel pays out */
+        }
+        if (len > pc_fish.rope && len > 0.0001f) {
+            f32 dy2 = d[1] * d[1];
+            f32 flat = sqrtf(d[0] * d[0] + d[2] * d[2]);
+
+            if (pc_fish.contact && pc_fish.rope * pc_fish.rope > dy2 * 1.25f && flat > 0.0001f) {
+                /* on the ground, drawn in: it slides along, rising only once
+                 * the line stands steeply over it */
+                f32 keep_flat = sqrtf(pc_fish.rope * pc_fish.rope - dy2) / flat;
+
+                v[0] += tip[0] + d[0] * keep_flat - pc_fish.p[0];
+                v[2] += tip[2] + d[2] * keep_flat - pc_fish.p[2];
+                pc_fish.p[0] = tip[0] + d[0] * keep_flat;
+                pc_fish.p[2] = tip[2] + d[2] * keep_flat;
+            } else {
+                for (c = 0; c < 3; c++) {
+                    f32 to = tip[c] + d[c] * (pc_fish.rope / len);
+
+                    v[c] += to - pc_fish.p[c]; /* the taut line takes the outward motion */
+                    pc_fish.p[c] = to;
+                }
+            }
+        }
+        for (c = 0; c < 3; c++) {
+            pc_fish.pp[c] = pc_fish.p[c] - v[c];
+            pc_fish.vel[c] = v[c] / h;
+        }
+        if (!pc_fish.free) {
+            /* no wild yanks: at most this fast against the tip */
+            f32 r[3];
+            f32 s;
+
+            for (c = 0; c < 3; c++) r[c] = pc_fish.vel[c] - tv[c];
+            s = sqrtf(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
+            if (s > PC_HANG_MAX_V) {
+                for (c = 0; c < 3; c++) pc_fish.vel[c] = tv[c] + r[c] * (PC_HANG_MAX_V / s);
+            }
+        }
+    }
+}
+
+/* Every player frame: the tip, and the swing. */
+extern void pc_uki_splash(void* uki, GAME* game, const xyz_t* pos); /* ac_uki_move.c_inc */
+
+static void pc_fish_hang_update(ACTOR* actorx, GAME* game, UKI_ACTOR* uki, f32 dt) {
+    PLAYER_ACTOR* player = (PLAYER_ACTOR*)actorx;
+    int c;
+
+    pc_fish.hang = player->item_rod_top_pos_set != FALSE;
+    if (!pc_fish.hang) {
+        pc_fish.hang_valid = FALSE;
+        pc_fish.free = FALSE;
+        pc_fish.tip_seen = FALSE;
+        return;
+    }
+    for (c = 0; c < 3; c++) pc_fish.tip0[c] = pc_fish.tip[c];
+    pc_fish.tip[0] = player->item_rod_top_pos.x;
+    pc_fish.tip[1] = player->item_rod_top_pos.y;
+    pc_fish.tip[2] = player->item_rod_top_pos.z;
+    if (!pc_fish.tip_seen) {
+        for (c = 0; c < 3; c++) pc_fish.tip0[c] = pc_fish.tip[c];
+    }
+    for (c = 0; c < 3; c++) {
+        pc_fish.tip_v[c] = pc_fish.tip_seen ? (pc_fish.tip[c] - pc_fish.tip_prev[c]) / dt : 0.0f;
+        pc_fish.tip_prev[c] = pc_fish.tip[c];
+    }
+    pc_fish.tip_seen = TRUE;
+    pc_fish.player_y = actorx->world.position.y;
+    if (uki == NULL || !pc_fish_hang_attached(uki->proc)) {
+        pc_fish.hang_valid = FALSE;
+        pc_fish.free = FALSE;
+        return;
+    }
+    if (pc_fish.hang_valid) {
+        pc_fish_hang_step(dt);
+        if (pc_fish.free) {
+            pc_fish.fly_t += dt;
+        } else {
+            /* the swing's fastest moment, for a throw let go a little late */
+            f32 s = sqrtf(pc_fish.vel[0] * pc_fish.vel[0] + pc_fish.vel[1] * pc_fish.vel[1] +
+                          pc_fish.vel[2] * pc_fish.vel[2]);
+
+            pc_fish.bob_peak_age += dt;
+            if (s >= pc_fish.bob_peak_speed || pc_fish.bob_peak_age > PC_FISH_PEAK_S) {
+                pc_fish.bob_peak_speed = s;
+                for (c = 0; c < 3; c++) pc_fish.bob_peak[c] = pc_fish.vel[c];
+                pc_fish.bob_peak_age = 0.0f;
+            }
+        }
+    }
+    if (pc_fish.splash) {
+        /* down on open water: the bobber floats there, and the game's own
+         * fishing goes on from it */
+        pc_fish.splash = FALSE;
+        pc_fish.free = FALSE;
+        pc_fish.reeling = FALSE;
+        pc_fish.hang_valid = FALSE;
+        pc_uki_splash(uki, game, &pc_fish.splash_pos);
+        Player_actor_request_main_relax_rod(game, mPlayer_REQUEST_PRIORITY_22);
+        printf("[VRFish] splash at %.0f,%.0f\n", pc_fish.splash_pos.x, pc_fish.splash_pos.z);
+    }
+}
+
+/* The trigger let go mid-swing: the bobber flies from where it hangs, as
+ * fast as it and the rod's tip were moving (the rod's flex adds a little),
+ * and the line runs out after it. */
+static void pc_fish_throw(void) {
+    int c;
+
+    if (!pc_fish.hang_valid) {
+        return;
+    }
+    /* from where it hangs, the way the hand swung (pc_fish.cast_yaw), at a
+     * speed the swing's: the rod's tip itself whips far faster than any
+     * bobber should fly in a town this size */
+    {
+        f32 speed = PC_THROW_GAIN * pc_fish.peak_speed;
+        f32 flat;
+
+        if (speed < PC_THROW_MIN) speed = PC_THROW_MIN;
+        if (speed > PC_THROW_MAX) speed = PC_THROW_MAX;
+        flat = speed * sqrtf(1.0f - PC_THROW_LIFT * PC_THROW_LIFT);
+        pc_fish.vel[0] = flat * sin_s(pc_fish.cast_yaw);
+        pc_fish.vel[1] = speed * PC_THROW_LIFT;
+        pc_fish.vel[2] = flat * cos_s(pc_fish.cast_yaw);
+    }
+    for (c = 0; c < 3; c++) {
+        pc_fish.pp[c] = pc_fish.p[c];
+    }
+    pc_fish.fly_t = 0.0f;
+    pc_fish.free = TRUE;
+    pc_fish.spooling = TRUE;
+    pc_fish.reeling = FALSE;
+}
+
+/* --- The rod's bend: the line's pull, toward where it pulls ---
+ *
+ * Modelled and checked first in a simulation (rod_sim.py, the same maths):
+ *  - the bobber in the water, the rod pulled: it bends toward the bobber;
+ *  - the controller lowered, the pressure off: back to straight, gradually;
+ *  - between the two, a gradient: no snapping, and never toward the player.
+ *
+ * The line: pc_rod.e is how far the rod's tip has been pulled from the
+ * bobber past slack (units; below 0, slack). In the water only the hand
+ * pulls it (the current takes line freely); a nibbling or biting fish pulls
+ * it too. Slack settles out slowly; a held pull eases as it drags the
+ * floating bobber in (with a fish on, as the reel gives line); past full,
+ * the bobber is dragged faster (with a fish, the line slips). The tension is
+ * smoothstep(e / full). Hanging from the rod, or dragged over the ground,
+ * the weight pulls a little; cranking with the bobber out, the reel does.
+ *
+ * The bend: a world vector, pc_rod.b, as long as the tension and pointing
+ * where the line pulls across the shaft; any part of it toward the player
+ * fades out. It follows its target as a critically damped spring (loading
+ * quicker than unloading), so it never snaps, and a change of side passes
+ * through straight.
+ *
+ * Drawn: joints 2..4 of the disc's rod turn about one axis by 1/6, 2/6 and
+ * 3/6 of the tip's angle (the disc's own bend shape, sao_sinari1), in place
+ * of whatever the game's animation would do; the shaft stays on the hand's
+ * +Z (pc_fish_rod_joint). */
+#define PC_ROD_LEN 60.0f          /* world units: the rod's 6000 tool units */
+#define PC_ROD_E_FULL 14.0f       /* the line pulled this far past slack: full bend (35 cm) */
+#define PC_ROD_SLACK_MAX 10.0f    /* slack past this is not kept */
+#define PC_ROD_SLACK_TAKE 8.0f    /* units/s of slack settle out */
+#define PC_ROD_RELAX 1.5f         /* units/s a held full pull eases */
+#define PC_ROD_DRAG_MAX 60.0f     /* units/s the bobber is dragged, at most */
+#define PC_ROD_TIP_MAX 1.1345f    /* radians: the tip's angle at full bend (65 degrees) */
+#define PC_ROD_OMEGA_UP 10.0f     /* 1/s: loading (90% in about 0.4 s) */
+#define PC_ROD_OMEGA_DOWN 6.0f    /* 1/s: unloading (90% in about 0.65 s) */
+#define PC_ROD_FISH_GAIN 2.5f     /* a nibbling or biting fish pulls this much harder */
+#define PC_ROD_T_BOB 0.06f        /* the hanging bobber's weight */
+#define PC_ROD_T_FISH 0.30f       /* a hanging catch's */
+#define PC_ROD_T_GROUND 0.15f     /* the bobber dragged over the ground */
+#define PC_ROD_T_REEL 0.25f       /* cranking with the bobber in the water */
+#define PC_ROD_REEL_OMEGA 10.0f   /* rad/s of crank for PC_ROD_T_REEL */
+#define PC_ROD_AWAY_FULL (-0.25f) /* bend toward the player (cosine): whole above this... */
+#define PC_ROD_AWAY_NONE (-0.75f) /* ...none below this */
+
+static struct {
+    f32 e;           /* the line past slack, units */
+    f32 b[3];        /* the bend, world, 0..1 long */
+    f32 bv[3];       /* its rate */
+    f32 tip_prev[3]; /* the straight rod's tip, last update */
+    f32 bob_prev[3]; /* the bobber, last update */
+    int seen;
+    int in_water;
+    f32 tension;     /* this update's (for the log) */
+    xyz_t axis;      /* draw: the turning axis, in joint 1's frame (and 2's, 3's) */
+    s16 angle[3];    /* draw: joints 2..4 */
+} pc_rod;
+
+static void pc_rod_reset(void) {
+    int c;
+
+    pc_rod.e = 0.0f;
+    for (c = 0; c < 3; c++) {
+        pc_rod.b[c] = 0.0f;
+        pc_rod.bv[c] = 0.0f;
+    }
+    pc_rod.seen = FALSE;
+    pc_rod.in_water = FALSE;
+    pc_rod.tension = 0.0f;
+}
+
+static f32 pc_rod_smoothstep(f32 x) {
+    if (x <= 0.0f) return 0.0f;
+    if (x >= 1.0f) return 1.0f;
+    return x * x * (3.0f - 2.0f * x);
+}
+
+static f32 pc_rod_dot(const f32 a[3], const f32 b[3]) {
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+static f32 pc_rod_len(const f32 a[3]) {
+    return sqrtf(pc_rod_dot(a, a));
+}
+
+/* A critically damped spring toward target, exact for a target held over
+ * dt: no overshoot, and the same curve at any frame time. */
+static void pc_rod_spring(f32* y, f32* v, f32 target, f32 omega, f32 dt) {
+    f32 y0 = *y - target;
+    f32 k = *v + omega * y0;
+    f32 ex = expf(-omega * dt);
+
+    *y = target + (y0 + k * dt) * ex;
+    *v = (*v - omega * k * dt) * ex;
+}
+
+/* The line in the water, one update: the straight tip's move and the
+ * bobber's (a fish's pull) along u, tip to bobber. Returns how far the
+ * floating bobber should be dragged in (can_drag), else 0. */
+static f32 pc_rod_line(f32 tip_along, f32 bob_along, int fish, int can_drag, f32 dt) {
+    f32 drag = 0.0f;
+
+    pc_rod.e -= tip_along;
+    if (fish) {
+        pc_rod.e += PC_ROD_FISH_GAIN * bob_along;
+    }
+    if (pc_rod.e < 0.0f) {
+        f32 take = PC_ROD_SLACK_TAKE * dt;
+
+        pc_rod.e += -pc_rod.e < take ? -pc_rod.e : take;
+        if (pc_rod.e < -PC_ROD_SLACK_MAX) pc_rod.e = -PC_ROD_SLACK_MAX;
+    } else {
+        f32 ease = PC_ROD_RELAX * pc_rod_smoothstep(pc_rod.e / PC_ROD_E_FULL) * dt;
+
+        if (can_drag) {
+            /* the bobber gives: the caller drags it and takes off what that eases */
+            drag = ease + (pc_rod.e > PC_ROD_E_FULL ? pc_rod.e - PC_ROD_E_FULL : 0.0f);
+            if (drag > PC_ROD_DRAG_MAX * dt) drag = PC_ROD_DRAG_MAX * dt;
+        } else {
+            pc_rod.e -= ease;
+        }
+    }
+    return drag;
+}
+
+/* The bend's target: T across the shaft toward u (unit, tip to the line's
+ * end), less any part toward the player (away: level, player to rod). */
+static void pc_rod_target(const f32 shaft[3], const f32 u[3], const f32 away[3], f32 T, f32 out[3]) {
+    f32 up[3];
+    f32 a = pc_rod_dot(u, shaft);
+    f32 ul;
+    f32 keep;
+    int c;
+
+    for (c = 0; c < 3; c++) {
+        up[c] = u[c] - a * shaft[c]; /* as long as the sine of line and shaft */
+        out[c] = 0.0f;
+    }
+    ul = pc_rod_len(up);
+    if (ul < 1e-4f || T <= 0.0f) return;
+    keep = (pc_rod_dot(up, away) / ul - PC_ROD_AWAY_NONE) / (PC_ROD_AWAY_FULL - PC_ROD_AWAY_NONE);
+    if (keep <= 0.0f) return;
+    if (keep > 1.0f) keep = 1.0f;
+    for (c = 0; c < 3; c++) out[c] = up[c] * (T * keep);
+}
+
+/* The bend follows its target. */
+static void pc_rod_follow(const f32 target[3], f32 dt) {
+    f32 omega = pc_rod_len(target) > pc_rod_len(pc_rod.b) ? PC_ROD_OMEGA_UP : PC_ROD_OMEGA_DOWN;
+    int c;
+
+    for (c = 0; c < 3; c++) pc_rod_spring(&pc_rod.b[c], &pc_rod.bv[c], target[c], omega, dt);
+}
+
+/* Every player update with the rod in the hand: the tension, the bend. */
+static void pc_fish_rod_update(ACTOR* actorx, GAME* game, UKI_ACTOR* uki, const float hand[12], f32 dt) {
+    PLAYER_ACTOR* player = (PLAYER_ACTOR*)actorx;
+    f32 base[3], shaft[3], tip[3], bob[3], d[3], u[3], away[3], target[3];
+    f32 T = 0.0f;
+    f32 len;
+    int have = FALSE; /* the line pulls toward bob */
+    int water = 0;    /* 1 the bobber floats, 2 a fish has it */
+    int c;
+
+    pc_fish_tool_to_world(hand, 0.0f, 0.0f, 0.0f, base);
+    pc_fish_tool_to_world(hand, 0.0f, 0.0f, 100.0f, shaft);
+    for (c = 0; c < 3; c++) shaft[c] -= base[c];
+    len = pc_rod_len(shaft);
+    if (len < 1e-4f) return;
+    for (c = 0; c < 3; c++) {
+        shaft[c] /= len;
+        tip[c] = base[c] + shaft[c] * PC_ROD_LEN; /* the straight rod's */
+    }
+
+    if (uki != NULL && pc_fish.hang_valid) {
+        for (c = 0; c < 3; c++) bob[c] = pc_fish.p[c];
+        have = TRUE;
+        if (!pc_fish.free) {
+            T = pc_fish.hang_fish ? PC_ROD_T_FISH : PC_ROD_T_BOB;
+        } else if (!pc_fish.spooling) {
+            for (c = 0; c < 3; c++) d[c] = pc_fish.p[c] - pc_fish.tip[c];
+            if (pc_rod_len(d) >= pc_fish.rope - 0.5f) T = PC_ROD_T_GROUND; /* taut */
+        }
+    } else if (uki != NULL && (uki->proc == PC_UKI_PROC_WAIT || uki->proc == PC_UKI_PROC_TOUCH ||
+                               uki->proc == PC_UKI_PROC_BITE)) {
+        bob[0] = uki->actor_class.world.position.x;
+        bob[1] = uki->actor_class.world.position.y;
+        bob[2] = uki->actor_class.world.position.z;
+        have = TRUE;
+        water = uki->proc == PC_UKI_PROC_WAIT ? 1 : 2;
+    }
+
+    if (have) {
+        for (c = 0; c < 3; c++) d[c] = bob[c] - tip[c];
+        len = pc_rod_len(d);
+        if (len < 1e-3f) {
+            have = FALSE;
+        } else {
+            for (c = 0; c < 3; c++) u[c] = d[c] / len;
+        }
+    }
+    if (have && water) {
+        if (!pc_rod.in_water || !pc_rod.seen) {
+            pc_rod.in_water = TRUE; /* just down: the line as it lies */
+            pc_rod.e = 0.0f;
+        } else {
+            f32 tm[3], bm[3];
+            f32 drag;
+
+            for (c = 0; c < 3; c++) {
+                tm[c] = tip[c] - pc_rod.tip_prev[c];
+                bm[c] = bob[c] - pc_rod.bob_prev[c];
+            }
+            drag = pc_rod_line(pc_rod_dot(tm, u), pc_rod_dot(bm, u), water == 2,
+                               water == 1 && pc_fish.on && player->now_main_index == mPlayer_INDEX_RELAX_ROD, dt);
+            if (drag > 0.0f) {
+                /* the floating bobber, dragged in as the crank does: the line
+                 * eases by what it came nearer */
+                f32 before = len;
+
+                pc_fish_reel_bobber(actorx, game, uki, drag);
+                bob[0] = uki->actor_class.world.position.x;
+                bob[1] = uki->actor_class.world.position.y;
+                bob[2] = uki->actor_class.world.position.z;
+                for (c = 0; c < 3; c++) d[c] = bob[c] - tip[c];
+                len = pc_rod_len(d);
+                if (len >= 1e-3f) {
+                    for (c = 0; c < 3; c++) u[c] = d[c] / len;
+                    if (before > len) pc_rod.e -= before - len;
+                }
+            }
+            if (pc_rod.e > PC_ROD_E_FULL) pc_rod.e = PC_ROD_E_FULL; /* past full the line slips */
+        }
+        T = pc_rod_smoothstep(pc_rod.e / PC_ROD_E_FULL);
+        if (pc_fish.omega > 0.0f) {
+            f32 reel = PC_ROD_T_REEL * (pc_fish.omega < PC_ROD_REEL_OMEGA ? pc_fish.omega / PC_ROD_REEL_OMEGA : 1.0f);
+
+            if (reel > T) T = reel;
+        }
+    } else {
+        pc_rod.in_water = FALSE;
+    }
+    for (c = 0; c < 3; c++) {
+        pc_rod.tip_prev[c] = tip[c];
+        if (have) pc_rod.bob_prev[c] = bob[c];
+    }
+    pc_rod.seen = TRUE;
+    pc_rod.tension = have ? T : 0.0f;
+
+    /* away from the player, level: from them to the rod's base */
+    away[0] = base[0] - actorx->world.position.x;
+    away[1] = 0.0f;
+    away[2] = base[2] - actorx->world.position.z;
+    len = sqrtf(away[0] * away[0] + away[2] * away[2]);
+    if (len > 1e-3f) {
+        away[0] /= len;
+        away[2] /= len;
+    } else {
+        away[0] = sin_s(actorx->shape_info.rotation.y);
+        away[2] = cos_s(actorx->shape_info.rotation.y);
+    }
+    if (have) {
+        pc_rod_target(shaft, u, away, T, target);
+    } else {
+        target[0] = target[1] = target[2] = 0.0f;
+    }
+    pc_rod_follow(target, dt);
+}
+
+/* Item_draw_rod: the bend for this draw's hand. Its part across the shaft
+ * gives the turning axis (joint 1's frame: +Y is the hand's -X, +Z its -Y)
+ * and the tip's angle. */
+static void pc_fish_rod_pose(const float hand[12]) {
+    f32 base[3], shaft[3], bp[3], pt[3], local[3];
+    f32 a, f, hl, ang;
+    int c;
+
+    pc_rod.angle[0] = pc_rod.angle[1] = pc_rod.angle[2] = 0;
+    pc_fish_tool_to_world(hand, 0.0f, 0.0f, 0.0f, base);
+    pc_fish_tool_to_world(hand, 0.0f, 0.0f, 100.0f, shaft);
+    for (c = 0; c < 3; c++) shaft[c] -= base[c];
+    a = pc_rod_len(shaft);
+    if (a < 1e-4f) return;
+    for (c = 0; c < 3; c++) shaft[c] /= a;
+    a = pc_rod_dot(pc_rod.b, shaft);
+    for (c = 0; c < 3; c++) bp[c] = pc_rod.b[c] - a * shaft[c];
+    f = pc_rod_len(bp);
+    if (f < 1e-4f) return;
+    for (c = 0; c < 3; c++) pt[c] = base[c] + bp[c] * (10.0f / f);
+    pc_fish_world_to_tool(hand, pt, local);
+    hl = sqrtf(local[0] * local[0] + local[1] * local[1]);
+    if (hl < 1e-4f) return;
+    if (f > 1.0f) f = 1.0f;
+    /* toward hand (x, y): in joint 1's frame (0, -x, -y); turning there is
+     * about +X cross that, (0, y, -x) */
+    pc_rod.axis.x = 0.0f;
+    pc_rod.axis.y = local[1] / hl;
+    pc_rod.axis.z = -local[0] / hl;
+    ang = f * PC_ROD_TIP_MAX * (32768.0f / F_PI);
+    pc_rod.angle[0] = (s16)(ang * (1.0f / 6.0f));
+    pc_rod.angle[1] = (s16)(ang * (2.0f / 6.0f));
+    pc_rod.angle[2] = (s16)(ang * (3.0f / 6.0f));
+}
+
+/* The rod skeleton's prerender, in VR: the shaft straight along the hand's
+ * +Z (the disc's joint 0 and 1 turns, as in every rod animation's rest), and
+ * the bend above, whatever the game's animation holds. */
+static int pc_fish_rod_joint(GAME* game, cKF_SkeletonInfo_R_c* keyframe, int joint_idx, Gfx** joint_shape,
+                             u8* joint_flags, void* arg, s_xyz* joint_rot, xyz_t* joint_pos) {
+    switch (joint_idx) {
+        case 0:
+            joint_pos->x = joint_pos->y = joint_pos->z = 0.0f;
+            joint_rot->x = 0x4000;
+            joint_rot->y = 0;
+            joint_rot->z = 0;
+            break;
+        case 1:
+            joint_rot->x = 0;
+            joint_rot->y = 0;
+            joint_rot->z = 0x4000;
+            break;
+        case 2:
+        case 3:
+        case 4:
+            joint_rot->x = joint_rot->y = joint_rot->z = 0;
+            if (pc_rod.angle[joint_idx - 2] != 0) {
+                Matrix_translate(joint_pos->x, joint_pos->y, joint_pos->z, MTX_MULT);
+                Matrix_RotateVector(pc_rod.angle[joint_idx - 2], &pc_rod.axis, MTX_MULT);
+                joint_pos->x = joint_pos->y = joint_pos->z = 0.0f;
+            }
+            break;
+    }
+    return TRUE;
+}
+
+/* m_player_draw: while the left hand holds the crank, the drawn hand is
+ * latched to the knob (world), wherever the controller drifts: it can only
+ * go round the crank's circle, as the knob does. From the rod's pose at
+ * draw time, like the reel itself. */
+static int pc_fish_crank_hand_target(f32 out[3]) {
+    float hand[12];
+
+    if (!pc_fish.on || !pc_fish.grabbed || !pc_vr_hand_tool_mtx(hand)) {
+        return FALSE;
+    }
+    pc_fish_tool_to_world(hand, (PC_REEL_KNOB_X0 + PC_REEL_KNOB_X1) * 0.5f,
+                          PC_REEL_Y + PC_REEL_ARM * cosf(pc_fish.angle),
+                          PC_REEL_Z - PC_REEL_ARM * sinf(pc_fish.angle), out);
+    return TRUE;
+}
+
+/* ac_uki: where the bobber (carry) or the catch (catch, get) hangs. prev:
+ * where the bobber was before this frame's move, for a start on the line
+ * (a cast bobber coming back, a fish leaving the water). */
+int pc_fish_hang_point(void* uki_p, const xyz_t* prev, xyz_t* out) {
+    UKI_ACTOR* uki = (UKI_ACTOR*)uki_p;
+    int c;
+
+    if (!pc_fish.hang || uki == NULL || !pc_fish_hang_attached(uki->proc)) {
+        pc_fish.hang_valid = FALSE;
+        return FALSE;
+    }
+    if (!pc_fish.hang_valid) {
+        f32 d[3];
+
+        pc_fish.p[0] = prev->x;
+        pc_fish.p[1] = prev->y;
+        pc_fish.p[2] = prev->z;
+        for (c = 0; c < 3; c++) {
+            pc_fish.pp[c] = pc_fish.p[c];
+            pc_fish.vel[c] = 0.0f;
+            d[c] = pc_fish.p[c] - pc_fish.tip[c];
+        }
+        pc_fish.rope = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        if (pc_fish.rope < PC_HANG_LEN) pc_fish.rope = PC_HANG_LEN;
+        pc_fish.hang_valid = TRUE;
+    }
+    pc_fish.hang_fish = uki->proc != 0;
+    out->x = pc_fish.p[0];
+    out->y = pc_fish.p[1];
+    out->z = pc_fish.p[2];
+    return TRUE;
+}
+
+/* ac_uki's draw: the rod's tip, to point the hanging bobber at it. */
+int pc_fish_hang_tip(xyz_t* out) {
+    if (!pc_fish.hang || !pc_fish.hang_valid) return FALSE;
+    out->x = pc_fish.tip[0];
+    out->y = pc_fish.tip[1];
+    out->z = pc_fish.tip[2];
+    return TRUE;
+}
+
+/* The catch hangs from the line on this rod: ac_gyoei draws it there, head
+ * up, instead of in front of you; the bobber is not drawn meanwhile. */
+int pc_fish_hang_catch(void* uki_p) {
+    UKI_ACTOR* uki = (UKI_ACTOR*)uki_p;
+
+    return pc_fish.hang && pc_fish.hang_valid && pc_fish.hang_fish && uki != NULL && pc_fish_hang_attached(uki->proc) &&
+           uki->proc != 0;
+}
+
+/* The hook is set and the catch is coming out of the water (the bobber's hit
+ * with a fish on: the disc flies the bobber to one hand and the fish to the
+ * other). Only the fish comes in, on the line: ac_uki does not draw the
+ * bobber meanwhile, and the catch then hangs at the rod from where the fish
+ * is (pc_fish_hang_catch). A hit with no fish brings the bobber home. */
+int pc_fish_landing(void* uki_p) {
+    UKI_ACTOR* uki = (UKI_ACTOR*)uki_p;
+
+    return pc_fish.hang && uki != NULL && uki->proc == 5 /* hit */ && uki->gyo_status == 5 /* a fish on */;
+}
+
+/* Item_draw_rod, after the rod (the tip is fresh): the line, from the tip
+ * to the hook, or to the bobber while it is out. Two thin crossed strips,
+ * seen from any side. */
+static void pc_fish_draw_line(ACTOR* actorx, GAME* game) {
+    PLAYER_ACTOR* player = (PLAYER_ACTOR*)actorx;
+    UKI_ACTOR* uki = pc_fish_uki(player);
+    GRAPH* graph = game->graph;
+    f32 tip[3];
+    f32 end[3];
+    f32 d[3];
+    f32 a[3];
+    f32 b[3];
+    f32 len;
+    f32 la;
+    f32 lb;
+    Vtx* v;
+    Mtx* m;
+    int i;
+    int c;
+
+    if (uki == NULL || uki->actor_class.dw_proc == NULL || !player->item_rod_top_pos_set) {
+        return;
+    }
+    tip[0] = player->item_rod_top_pos.x;
+    tip[1] = player->item_rod_top_pos.y;
+    tip[2] = player->item_rod_top_pos.z;
+    if (pc_fish.hang_valid) {
+        for (c = 0; c < 3; c++) end[c] = pc_fish.p[c];
+    } else if (pc_fish_landing(uki)) {
+        /* the fish coming in, on the hook */
+        end[0] = uki->uki_pos.x;
+        end[1] = uki->uki_pos.y;
+        end[2] = uki->uki_pos.z;
+    } else if (!pc_fish_hang_attached(uki->proc)) {
+        end[0] = uki->actor_class.world.position.x;
+        end[1] = uki->actor_class.world.position.y;
+        end[2] = uki->actor_class.world.position.z;
+    } else {
+        return;
+    }
+    for (c = 0; c < 3; c++) d[c] = end[c] - tip[c];
+    len = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    if (len < 0.5f || len > 300.0f) {
+        return; /* too short to see, or past what the vertices hold */
+    }
+    /* a: across the line and level; b: across both */
+    a[0] = d[2];
+    a[1] = 0.0f;
+    a[2] = -d[0];
+    la = sqrtf(a[0] * a[0] + a[2] * a[2]);
+    if (la < 0.0001f) {
+        a[0] = 1.0f;
+        a[2] = 0.0f;
+        la = 1.0f;
+    }
+    for (c = 0; c < 3; c++) a[c] *= PC_LINE_HALF_W / la;
+    b[0] = d[1] * a[2] - d[2] * a[1];
+    b[1] = d[2] * a[0] - d[0] * a[2];
+    b[2] = d[0] * a[1] - d[1] * a[0];
+    lb = sqrtf(b[0] * b[0] + b[1] * b[1] + b[2] * b[2]);
+    if (lb < 0.0001f) {
+        return;
+    }
+    for (c = 0; c < 3; c++) b[c] *= PC_LINE_HALF_W / lb;
+
+    v = (Vtx*)GRAPH_ALLOC(graph, sizeof(Vtx) * 8);
+    if (v == NULL) {
+        return;
+    }
+    /* vertices at 1/100 unit around the tip: fine enough for a thin line */
+    for (i = 0; i < 8; i++) {
+        const f32* side = i < 4 ? a : b;
+        f32 sgn = (i & 1) ? -1.0f : 1.0f;
+        f32 at_end = (i & 2) ? 1.0f : 0.0f;
+
+        v[i].v.ob[0] = (s16)((d[0] * at_end + side[0] * sgn) * 100.0f);
+        v[i].v.ob[1] = (s16)((d[1] * at_end + side[1] * sgn) * 100.0f);
+        v[i].v.ob[2] = (s16)((d[2] * at_end + side[2] * sgn) * 100.0f);
+        v[i].v.flag = 0;
+        v[i].v.tc[0] = 0;
+        v[i].v.tc[1] = 0;
+        v[i].v.cn[0] = 230;
+        v[i].v.cn[1] = 230;
+        v[i].v.cn[2] = 225;
+        v[i].v.cn[3] = 255;
+    }
+    Matrix_push();
+    Matrix_translate(tip[0], tip[1], tip[2], MTX_LOAD);
+    Matrix_scale(0.01f, 0.01f, 0.01f, MTX_MULT);
+    m = _Matrix_to_Mtx_new(graph);
+    Matrix_pull();
+    if (m == NULL) {
+        return;
+    }
+
+    OPEN_POLY_OPA_DISP(graph);
+    gDPPipeSync(POLY_OPA_DISP++);
+    gSPTexture(POLY_OPA_DISP++, 0, 0, 0, G_TX_RENDERTILE, G_OFF);
+    gDPSetRenderMode(POLY_OPA_DISP++, G_RM_AA_ZB_OPA_SURF, G_RM_AA_ZB_OPA_SURF2);
+    gDPSetCombineMode(POLY_OPA_DISP++, G_CC_PRIMITIVE, G_CC_PRIMITIVE);
+    gDPSetPrimColor(POLY_OPA_DISP++, 0, 255, 225, 225, 220, 255);
+    gSPLoadGeometryMode(POLY_OPA_DISP++, G_ZBUFFER | G_SHADE);
+    gSPMatrix(POLY_OPA_DISP++, m, G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
+    gSPVertex(POLY_OPA_DISP++, v, 8, 0);
+    gSP2Triangles(POLY_OPA_DISP++, 0, 1, 3, 0, 0, 3, 2, 0);
+    gSP2Triangles(POLY_OPA_DISP++, 4, 5, 7, 0, 4, 7, 6, 0);
+    CLOSE_POLY_OPA_DISP(graph);
+}
+
+static void pc_fish_update(ACTOR* actorx, GAME* game) {
+    PLAYER_ACTOR* player = (PLAYER_ACTOR*)actorx;
+    int idx = player->now_main_index;
+    s8 kind = Player_actor_Get_ItemKind(actorx, idx);
+    UKI_ACTOR* uki = pc_fish_uki(player);
+    float hand[12];
+    f32 v[3];
+    f32 dt = (f32)game->graph->dt;
+    int has_v;
+    int rod_in_hand = FALSE;
+
+    if (dt <= 0.0f || dt > 0.1f) dt = 1.0f / 60.0f;
+
+    /* the line hangs whenever the rod is in the hand, also in the catch's
+     * message (no tool input there) */
+    if (mPlayer_ITEM_IS_ROD(kind) && pc_vr_hand_tool_mtx(hand) && !mEv_IsTitleDemo()) {
+        pc_fish_hang_update(actorx, game, uki, dt);
+        rod_in_hand = TRUE;
+    } else {
+        pc_fish.hang = FALSE;
+        pc_fish.hang_valid = FALSE;
+    }
+
+    pc_fish.on = mPlayer_ITEM_IS_ROD(kind) && pc_vr_tool_input_allowed() && pc_vr_hand_tool_mtx(hand) &&
+                 !mEv_IsTitleDemo();
+    /* the rod's bend, from the line's pull (also in the catch's message) */
+    if (rod_in_hand) {
+        pc_fish_rod_update(actorx, game, uki, hand, dt);
+    } else {
+        pc_rod_reset();
+    }
+    has_v = pc_fish.on && pc_vr_hand_velocity(1, v);
+    if (!has_v) {
+        /* no velocity this frame: keep the mode, drop the swing */
+        v[0] = v[1] = v[2] = 0.0f;
+    }
+    g_pc_fish_vr_rod = pc_fish.on;
+
+    if (!pc_fish.on) {
+        pc_fish.arming = FALSE;
+        pc_fish.cast_ready = 0;
+        pc_fish.press = FALSE;
+        pc_fish.grabbed = FALSE;
+        pc_fish.left_claim = FALSE;
+        pc_fish.omega = 0.0f;
+        return;
+    }
+
+    /* cast: hold the trigger with the bobber at the rod, swing, let go */
+    if (pc_fish.cast_ready > 0) {
+        pc_fish.cast_ready--;
+    }
+    if (pc_fish.free) {
+        /* thrown: the trigger reels it in */
+        pc_fish.arming = FALSE;
+        if (chkTrigger(BUTTON_A)) {
+            pc_fish.reeling = TRUE;
+        }
+    } else if (pc_fish_idle_index(idx) && (uki == NULL || uki->proc == PC_UKI_PROC_CARRY)) {
+        f32 speed = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+
+        if (chkButton(BUTTON_A)) {
+            if (!pc_fish.arming) {
+                pc_fish.arming = TRUE;
+                pc_fish.peak_speed = 0.0f;
+                pc_fish.peak_age = 1.0f;
+            }
+            pc_fish.peak_age += dt;
+            if (speed >= pc_fish.peak_speed || pc_fish.peak_age > PC_FISH_PEAK_S) {
+                pc_fish.peak_speed = speed;
+                pc_fish.peak_v[0] = v[0];
+                pc_fish.peak_v[1] = v[1];
+                pc_fish.peak_v[2] = v[2];
+                pc_fish.peak_age = 0.0f;
+            }
+        } else if (pc_fish.arming) {
+            pc_fish.arming = FALSE;
+            pc_fish_release();
+        }
+    } else {
+        pc_fish.arming = FALSE;
+    }
+
+    /* hook: yank the rod up */
+    if (idx == mPlayer_INDEX_RELAX_ROD && uki != NULL) {
+        f32 speed = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+
+        pc_fish.relax_time += dt;
+        if (speed < PC_FISH_YANK_SETTLE_MPS) {
+            pc_fish.yank_latched = FALSE;
+        }
+        if (!pc_fish.yank_latched && pc_fish.relax_time > PC_FISH_YANK_DELAY_S &&
+            (uki->proc == PC_UKI_PROC_WAIT || uki->proc == PC_UKI_PROC_TOUCH || uki->proc == PC_UKI_PROC_BITE) &&
+            (v[1] > PC_FISH_YANK_UP_MPS || (speed > PC_FISH_YANK_MPS && v[1] > 0.6f))) {
+            pc_fish.yank_latched = TRUE;
+            pc_fish.press = TRUE;
+            printf("[VRFish] yank (bobber proc %d)\n", uki->proc);
+        }
+    } else {
+        pc_fish.relax_time = 0.0f;
+        pc_fish.yank_latched = TRUE; /* the cast's follow-through is no yank */
+    }
+
+    if (uki != NULL && uki->proc != pc_fish.last_uki_proc) {
+        pc_fish.last_uki_proc = uki->proc;
+        pc_fish.turn_acc = 0.0f;
+    }
+
+    pc_fish_crank(actorx, game, hand, dt);
+}
+
+/* Player_actor_CheckController_forRod in VR fishing: the cast when idle,
+ * the disc's A (trigger, yank, crank or bobber home) with the bobber out. */
+static int pc_fish_take_press(int idx) {
+    int r;
+
+    if (idx == mPlayer_INDEX_RELAX_ROD) {
+        r = pc_fish.press || chkTrigger(BUTTON_A);
+        pc_fish.press = FALSE;
+        return r;
+    }
+    pc_fish.press = FALSE;
+    /* idle: the throw is the hand's (pc_fish_throw), not the disc's cast */
+    return FALSE;
+}
+
+/* Ready_rod: where the swing sends the bobber. The farthest water spot along
+ * the swing, no farther than its strength, with the disc's checks (open
+ * water all round, not far below the player). FALSE: no water that way. */
+static int pc_fish_cast_target(ACTOR* actor, xyz_t* out) {
+    static const f32 add_x[] = { 0.0f, -10.0f, 10.0f, -10.0f, 10.0f };
+    static const f32 add_z[] = { 0.0f, 10.0f, 10.0f, -10.0f, -10.0f };
+    f32 dist;
+
+    pc_fish.cast_pending = FALSE;
+    for (dist = pc_fish.cast_dist; dist >= 40.0f; dist -= 10.0f) {
+        xyz_t pos;
+        int ok = TRUE;
+        int i;
+
+        pos.x = actor->world.position.x + sin_s(pc_fish.cast_yaw) * dist;
+        pos.z = actor->world.position.z + cos_s(pc_fish.cast_yaw) * dist;
+        pos.y = 0.0f;
+        for (i = 0; i < 5 && ok; i++) {
+            xyz_t w = pos;
+            f32 arg;
+
+            w.x += add_x[i];
+            w.z += add_z[i];
+            if (mCoBG_GetMoveBgHeight(&arg, &w) != -1 ||
+                !mCoBG_CheckWaterAttribute(mCoBG_Wpos2BgAttribute_Original(w))) {
+                ok = FALSE;
+            } else if (mCoBG_GetWaterHeight_File(w, __FILE__, __LINE__) - actor->world.position.y >= 60.0f) {
+                ok = FALSE;
+            }
+        }
+        if (ok) {
+            pos.y = mCoBG_GetWaterHeight_File(pos, __FILE__, __LINE__);
+            *out = pos;
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+/* --- The reel's model: a few prisms with the rod's texture. --- */
+
+#define PC_REEL_BODY_PARTS 2
+#define PC_REEL_CRANK_PARTS 3
+static Vtx pc_reel_v[PC_REEL_BODY_PARTS + PC_REEL_CRANK_PARTS][32];
+static u8 pc_reel_tris[PC_REEL_BODY_PARTS + PC_REEL_CRANK_PARTS][36][3];
+static int pc_reel_ntris[PC_REEL_BODY_PARTS + PC_REEL_CRANK_PARTS];
+static int pc_reel_nverts[PC_REEL_BODY_PARTS + PC_REEL_CRANK_PARTS];
+static int pc_reel_built;
+
+static void pc_reel_vtx(Vtx* v, f32 x, f32 y, f32 z, int s, int t, f32 nx, f32 ny, f32 nz) {
+    v->n.ob[0] = (s16)x;
+    v->n.ob[1] = (s16)y;
+    v->n.ob[2] = (s16)z;
+    v->n.flag = 0;
+    v->n.tc[0] = (s16)(s * 32);
+    v->n.tc[1] = (s16)(t * 32);
+    v->n.n[0] = (s8)(nx * 120.0f);
+    v->n.n[1] = (s8)(ny * 120.0f);
+    v->n.n[2] = (s8)(nz * 120.0f);
+    v->n.a = 255;
+}
+
+/* A box, flat faces. */
+static void pc_reel_box(int part, f32 x0, f32 x1, f32 y0, f32 y1, f32 z0, f32 z1) {
+    static const f32 n[6][3] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+    Vtx* v = pc_reel_v[part];
+    int f;
+
+    for (f = 0; f < 6; f++) {
+        f32 c[4][3];
+        int k;
+
+        for (k = 0; k < 4; k++) {
+            /* the face's corners, going round */
+            int a = (k == 1 || k == 2), b = (k >= 2);
+
+            if (n[f][0] != 0) {
+                c[k][0] = n[f][0] > 0 ? x1 : x0; c[k][1] = a ? y1 : y0; c[k][2] = b ? z1 : z0;
+            } else if (n[f][1] != 0) {
+                c[k][1] = n[f][1] > 0 ? y1 : y0; c[k][0] = a ? x1 : x0; c[k][2] = b ? z1 : z0;
+            } else {
+                c[k][2] = n[f][2] > 0 ? z1 : z0; c[k][0] = a ? x1 : x0; c[k][1] = b ? y1 : y0;
+            }
+            pc_reel_vtx(&v[f * 4 + k], c[k][0], c[k][1], c[k][2], (k == 1 || k == 2) ? 64 : 0, b ? 16 : 0,
+                        n[f][0], n[f][1], n[f][2]);
+        }
+        pc_reel_tris[part][f * 2][0] = f * 4;
+        pc_reel_tris[part][f * 2][1] = f * 4 + 1;
+        pc_reel_tris[part][f * 2][2] = f * 4 + 2;
+        pc_reel_tris[part][f * 2 + 1][0] = f * 4;
+        pc_reel_tris[part][f * 2 + 1][1] = f * 4 + 2;
+        pc_reel_tris[part][f * 2 + 1][2] = f * 4 + 3;
+    }
+    pc_reel_nverts[part] = 24;
+    pc_reel_ntris[part] = 12;
+}
+
+/* An eight-sided prism along X, smooth sides and flat ends. */
+static void pc_reel_prism(int part, f32 x0, f32 x1, f32 cy, f32 cz, f32 r) {
+    Vtx* v = pc_reel_v[part];
+    int i, t = 0;
+
+    for (i = 0; i < 8; i++) {
+        f32 a = (i + 0.5f) * (F_PI / 4.0f);
+        f32 cy_i = cosf(a), sz_i = sinf(a);
+        f32 y = cy + r * cy_i, z = cz + r * sz_i;
+
+        pc_reel_vtx(&v[i], x0, y, z, 0, i * 2, 0.0f, cy_i, sz_i);
+        pc_reel_vtx(&v[8 + i], x1, y, z, 64, i * 2, 0.0f, cy_i, sz_i);
+        pc_reel_vtx(&v[16 + i], x0, y, z, 8 + (int)(cy_i * 8.0f), 8 + (int)(sz_i * 8.0f), -1.0f, 0.0f, 0.0f);
+        pc_reel_vtx(&v[24 + i], x1, y, z, 8 + (int)(cy_i * 8.0f), 8 + (int)(sz_i * 8.0f), 1.0f, 0.0f, 0.0f);
+    }
+    for (i = 0; i < 8; i++) {
+        int j = (i + 1) & 7;
+
+        pc_reel_tris[part][t][0] = i; pc_reel_tris[part][t][1] = j; pc_reel_tris[part][t][2] = 8 + j; t++;
+        pc_reel_tris[part][t][0] = i; pc_reel_tris[part][t][1] = 8 + j; pc_reel_tris[part][t][2] = 8 + i; t++;
+    }
+    for (i = 1; i < 7; i++) {
+        pc_reel_tris[part][t][0] = 16; pc_reel_tris[part][t][1] = 16 + i + 1; pc_reel_tris[part][t][2] = 16 + i; t++;
+        pc_reel_tris[part][t][0] = 24; pc_reel_tris[part][t][1] = 24 + i; pc_reel_tris[part][t][2] = 24 + i + 1; t++;
+    }
+    pc_reel_nverts[part] = 32;
+    pc_reel_ntris[part] = t;
+}
+
+static void pc_reel_build(void) {
+    /* body (fixed to the rod): the foot and the spool */
+    pc_reel_box(0, -20, 20, PC_REEL_Y + PC_REEL_SPOOL_R - 20, 0, PC_REEL_Z - 40, PC_REEL_Z + 40);
+    pc_reel_prism(1, -PC_REEL_SPOOL_HALF, PC_REEL_SPOOL_HALF, PC_REEL_Y, PC_REEL_Z, PC_REEL_SPOOL_R);
+    /* crank (about the reel's axis, at its centre): axle, arm, knob */
+    pc_reel_box(2, PC_REEL_SPOOL_HALF, PC_REEL_KNOB_X0 - 10, -20, 20, -20, 20);
+    pc_reel_box(3, PC_REEL_KNOB_X0 - 30, PC_REEL_KNOB_X0, -25, PC_REEL_ARM + 20, -22, 22);
+    pc_reel_prism(4, PC_REEL_KNOB_X0, PC_REEL_KNOB_X1, PC_REEL_ARM, 0, PC_REEL_KNOB_R);
+    pc_reel_built = TRUE;
+}
+
+static void pc_reel_draw_part(Gfx** gfx, int part) {
+    int t;
+
+    gSPVertex((*gfx)++, pc_reel_v[part], pc_reel_nverts[part], 0);
+    for (t = 0; t + 1 < pc_reel_ntris[part]; t += 2) {
+        gSP2Triangles((*gfx)++, pc_reel_tris[part][t][0], pc_reel_tris[part][t][1], pc_reel_tris[part][t][2], 0,
+                      pc_reel_tris[part][t + 1][0], pc_reel_tris[part][t + 1][1], pc_reel_tris[part][t + 1][2], 0);
+    }
+    if (t < pc_reel_ntris[part]) {
+        gSP1Triangle((*gfx)++, pc_reel_tris[part][t][0], pc_reel_tris[part][t][1], pc_reel_tris[part][t][2], 0);
+    }
+}
+
+/* Item_draw_rod, with the current matrix the rod's hand (tool frame). */
+static void pc_fish_draw_reel(ACTOR* actorx, GAME* game) {
+    PLAYER_ACTOR* player = (PLAYER_ACTOR*)actorx;
+    GRAPH* graph = game->graph;
+    s8 kind = Player_actor_Get_ItemKind(actorx, player->now_main_index);
+    u16* pal;
+    u8* tex;
+    Mtx* body;
+    Mtx* crank;
+    MtxF rot;
+    f32 c, s;
+    int i;
+
+    if (!pc_fish.on) {
+        return;
+    }
+    if (!pc_reel_built) {
+        pc_reel_build();
+    }
+    pc_rod_texture(kind == mPlayer_ITEM_KIND_GOLD_ROD, &pal, &tex);
+
+    body = _Matrix_to_Mtx_new(graph);
+    Matrix_push();
+    Matrix_translate(0.0f, PC_REEL_Y, PC_REEL_Z, MTX_MULT);
+    /* the crank turns about X: forward (winding) brings its top toward you */
+    c = cosf(pc_fish.angle);
+    s = sinf(pc_fish.angle);
+    rot.xx = 1.0f; rot.xy = 0.0f; rot.xz = 0.0f; rot.xw = 0.0f;
+    rot.yx = 0.0f; rot.yy = c;    rot.yz = s;    rot.yw = 0.0f;
+    rot.zx = 0.0f; rot.zy = -s;   rot.zz = c;    rot.zw = 0.0f;
+    rot.wx = 0.0f; rot.wy = 0.0f; rot.wz = 0.0f; rot.ww = 1.0f;
+    Matrix_mult(&rot, MTX_MULT);
+    crank = _Matrix_to_Mtx_new(graph);
+    Matrix_pull();
+    if (body == NULL || crank == NULL) {
+        return;
+    }
+
+    OPEN_POLY_OPA_DISP(graph);
+    gSPTexture(POLY_OPA_DISP++, 0, 0, 0, G_TX_RENDERTILE, G_ON);
+    gDPSetRenderMode(POLY_OPA_DISP++, G_RM_FOG_SHADE_A, G_RM_AA_ZB_OPA_SURF2);
+    gDPSetCombineLERP(POLY_OPA_DISP++, TEXEL0, 0, SHADE, 0, 0, 0, 0, 1, PRIMITIVE, 0, COMBINED, 0, 0, 0, 0,
+                      COMBINED);
+    gDPLoadTLUT_Dolphin(POLY_OPA_DISP++, 15, 16, 1, pal);
+    gDPSetTextureImage_Dolphin(POLY_OPA_DISP++, G_IM_FMT_CI, G_IM_SIZ_4b, 16, 64, tex);
+    gDPSetTile_Dolphin(POLY_OPA_DISP++, G_DOLPHIN_TLUT_DEFAULT_MODE, 0, 15, GX_REPEAT, GX_REPEAT, 0, 0);
+    gDPSetPrimColor(POLY_OPA_DISP++, 0, 128, 255, 255, 255, 255);
+    gSPLoadGeometryMode(POLY_OPA_DISP++, G_ZBUFFER | G_SHADE | G_FOG | G_LIGHTING | G_SHADING_SMOOTH);
+    gSPMatrix(POLY_OPA_DISP++, body, G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
+    for (i = 0; i < PC_REEL_BODY_PARTS; i++) {
+        pc_reel_draw_part(&POLY_OPA_DISP, i);
+    }
+    gSPMatrix(POLY_OPA_DISP++, crank, G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
+    for (i = PC_REEL_BODY_PARTS; i < PC_REEL_BODY_PARTS + PC_REEL_CRANK_PARTS; i++) {
+        pc_reel_draw_part(&POLY_OPA_DISP, i);
+    }
+    CLOSE_POLY_OPA_DISP(graph);
+}

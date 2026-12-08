@@ -1,7 +1,10 @@
 /* VR first person: grab ground items with your hands.
  *
- * Each hand points (its controller's grip pose, -Z) at the ground items
- * around the player; the item the ray points at is selected. Only one item
+ * Each free hand points (its controller's grip pose, -Z) at the ground items
+ * near it; the item the ray points at, within PC_GRAB_REACH_M of the hand, is
+ * selected. A hand holding a tool (or an umbrella, a balloon...: the right
+ * one, whenever the player has an item in hand) selects and grabs nothing;
+ * its grip goes to the game as before. Only one item
  * is selected at a time, the one a hand pointed at last: it is marked by the
  * four corners of a square facing the headset, with its name in the game's
  * thought bubble above. Squeezing the selecting hand's grip picks the item up: it follows the hand while the grip is held (the grip
@@ -17,12 +20,12 @@
  * there. If grabbing stops being possible while holding (a door, a talk,
  * leaving first person), the item is put down at once without the fall. */
 
-#define PC_GRAB_SEARCH_TILES 6      /* tiles around the player searched for items */
-#define PC_GRAB_REACH 280.0f        /* world units along the ray (~7 m in first person) */
+#define PC_GRAB_SEARCH_TILES 3      /* tiles around the player searched for items */
+#define PC_GRAB_REACH_M 1.5f        /* metres from the hand to the item, at most (also the selected one) */
 #define PC_GRAB_TAN_PICK 0.0875f    /* tan 5 degrees: how far off the ray a new item may be */
 #define PC_GRAB_TAN_KEEP 0.1405f    /* tan 8 degrees: ...and the selected one, before it is lost */
 #define PC_GRAB_TAN_STICKY 0.035f   /* the selected item wins unless another is ~2 degrees nearer */
-#define PC_GRAB_NEAR_RADIUS 6.0f    /* or this close to the ray (world units), for items at hand */
+#define PC_GRAB_NEAR_RADIUS 11.0f   /* or the ray passes through the item's sprite (its radius, world units) */
 #define PC_GRAB_ITEM_HEIGHT 8.0f    /* aim at the item's middle, above the ground */
 #define PC_GRAB_DROP_RINGS 3        /* drop: tiles searched around the one under the hand */
 #define PC_GRAB_MARK_HALF 14.0f     /* marker square half-size, world units */
@@ -96,6 +99,8 @@ static int pc_grab_find_target(ACTOR* actorx, const f32 o[3], const f32 d[3], pc
     xyz_t base = actorx->world.position;
     xyz_t cur = h->target_tile;
     int found = FALSE;
+    f32 ws = pc_vr_world_scale(); /* metres per world unit */
+    f32 reach = PC_GRAB_REACH_M / (ws > 0.0001f ? ws : 0.025f);
 
     if (!mFI_Wpos2UtNum(&ux0, &uz0, base)) {
         return FALSE;
@@ -119,19 +124,26 @@ static int pc_grab_find_target(ACTOR* actorx, const f32 o[3], const f32 d[3], pc
             v[1] = mark.y - o[1];
             v[2] = mark.z - o[2];
             t = v[0] * d[0] + v[1] * d[1] + v[2] * d[2];
-            if (t <= 0.0f || t > PC_GRAB_REACH) continue;
+            if (t <= 0.0f) continue;
             len2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+            is_cur = keep && fabsf(tile.x - cur.x) < 1.0f && fabsf(tile.z - cur.z) < 1.0f;
+            /* close range only: past it, even the selected item is let go */
+            if (len2 > reach * reach) continue;
             perp = len2 - t * t;
             perp = perp > 0.0f ? sqrtf(perp) : 0.0f;
             off = perp / t; /* tangent of the angle off the ray */
-            is_cur = keep && fabsf(tile.x - cur.x) < 1.0f && fabsf(tile.z - cur.z) < 1.0f;
+            /* a hit: the ray passes through the sprite (perp within its
+             * radius), or, far off, within a few degrees of it. Of several,
+             * the one the ray passes nearest the middle of (in units of
+             * the allowance), the selected one a little favoured. */
             if (is_cur) {
                 if (off > PC_GRAB_TAN_KEEP && perp > PC_GRAB_NEAR_RADIUS * 1.5f) continue;
-                score = off - PC_GRAB_TAN_STICKY;
             } else {
                 if (off > PC_GRAB_TAN_PICK && perp > PC_GRAB_NEAR_RADIUS) continue;
-                score = off;
             }
+            score = perp / PC_GRAB_NEAR_RADIUS;
+            if (off / PC_GRAB_TAN_PICK < score) score = off / PC_GRAB_TAN_PICK;
+            if (is_cur) score -= PC_GRAB_TAN_STICKY / PC_GRAB_TAN_PICK;
             if (score < best) {
                 best = score;
                 found = TRUE;
@@ -266,6 +278,8 @@ static int pc_grab_in_backpack(const f32 hand[3]) {
 /* Once per player update. */
 static void pc_grab_update(ACTOR* actorx, GAME* game) {
     int allowed = pc_grab_allowed(game);
+    /* the right hand holds the player's tool (or umbrella...) when there is one */
+    int tool_in_right = ((PLAYER_ACTOR*)actorx)->item_kind != mPlayer_ITEM_KIND_NONE;
     int hand;
 
     for (hand = 0; hand < 2; hand++) {
@@ -317,10 +331,17 @@ static void pc_grab_update(ACTOR* actorx, GAME* game) {
             int had = h->has_target;
             xyz_t was = h->target_tile;
 
-            h->has_target = tracked && pc_grab_find_target(actorx, o, d, h, had);
+            /* only a free hand selects: not the one holding a tool */
+            h->has_target = tracked && !(hand == 1 && tool_in_right) && pc_grab_find_target(actorx, o, d, h, had);
             h->new_target = h->has_target && (!had || fabsf(was.x - h->target_tile.x) >= 1.0f ||
                                               fabsf(was.z - h->target_tile.z) >= 1.0f);
         }
+    }
+
+    /* The rod's reel crank has the left grip near its knob. */
+    if (pc_fish.on && pc_fish.left_claim && pc_grab[0].held == EMPTY_NO) {
+        pc_grab[0].has_target = FALSE;
+        pc_grab[0].new_target = FALSE;
     }
 
     /* One selection: the item a hand pointed at last. When that hand stops
@@ -366,7 +387,9 @@ static void pc_grab_update(ACTOR* actorx, GAME* game) {
     }
 
     for (hand = 0; hand < 2; hand++) {
-        pc_vr_grab_set_target(hand, hand == pc_grab_active && pc_grab[hand].has_target);
+        pc_vr_grab_set_target(hand, (hand == pc_grab_active && pc_grab[hand].has_target) ||
+                                        (hand == 0 && pc_fish.on && pc_fish.left_claim &&
+                                         pc_grab[0].held == EMPTY_NO));
     }
 }
 

@@ -79,13 +79,16 @@ void VIWaitForRetrace(void) {
     Uint64 t_before_pace_prof = pc_profiler_begin_timer();
     {
         extern int g_pc_nes_active;
+        extern int g_pc_nes_in_room;
         /* NES emulation is frame-locked to 60 Hz — keep its pacing even in
          * VR (the compositor reprojects). Normal play in VR is paced by
          * WaitGetPoses instead of the timer. */
-        int pace_frame = g_pc_nes_active || (g_frame_limiter > 0 && !pc_vr_active());
+        /* (An NES game in the VR room paces itself: pc_nes_room_render.) */
+        int nes_paced = g_pc_nes_active && !g_pc_nes_in_room;
+        int pace_frame = nes_paced || (g_frame_limiter > 0 && !pc_vr_active());
         int pace_us = 0;
 
-        if (g_pc_nes_active) {
+        if (nes_paced) {
             pace_us = 16667;
         } else if (g_frame_limiter > 0) {
             pace_us = (int)((1.0 / (double)g_frame_limiter) * 1000000);

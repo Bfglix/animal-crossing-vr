@@ -79,6 +79,9 @@ int pc_vr_grab_hand_pose(int hand, float pos[3], float dir[3]);
 void pc_vr_grab_set_target(int hand, int has_target);
 /* 1 while the hand's grip is captured for grabbing. */
 int pc_vr_grab_captured(int hand);
+/* The controller's velocity in meters per second along the game world's
+ * axes (Y up). Returns 0 when not tracked or not reported. */
+int pc_vr_hand_velocity(int hand, float vel[3]);
 /* A short vibration on one controller (0 left, 1 right). */
 void pc_vr_haptic_pulse(int hand, float amplitude, int duration_ms);
 

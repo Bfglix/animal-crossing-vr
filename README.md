@@ -4,6 +4,10 @@ Play Animal Crossing in first-person VR, **standalone on PICO 4 Ultra**.
 
 > **This repository is a fork of [LiquidAzir/animal-crossing-vr](https://github.com/LiquidAzir/animal-crossing-vr).** The upstream project made the VR port for Windows/SteamVR. This fork adds PICO 4 Ultra support, a set of new VR features and quality-of-life changes, and fixes for crashes found along the way. Upstream is based on [ACGC-PC-Port](https://github.com/flyngmt/ACGC-PC-Port) and [ac-decomp](https://github.com/ACreTeam/ac-decomp).
 
+<a href="https://vimeo.com/1253616389"><img src="docs/doc_assets/vr-gameplay-video.jpg" width="420" alt="Watch Animal Crossing VR played on a PICO 4 Ultra (4-minute video on Vimeo)"></a>
+
+**[Watch it played on a PICO 4 Ultra](https://vimeo.com/1253616389)** (4 minutes, on Vimeo).
+
 **Quick links:** [PICO 4 Ultra release](#pico-4-ultra-release) · [What's new in this fork](#whats-new-in-this-fork) · [Installation](#installation) · [Installing your game ROM](#installing-your-game-rom) · [VR controls](#vr-controls) · [Source code](#source-code)
 
 ## PICO 4 Ultra release
@@ -12,7 +16,7 @@ The game now runs natively on the **PICO 4 Ultra**, with no PC, streaming or Ste
 
 | Version | Download | Requirements |
 |---|---|---|
-| **Standalone PICO 4 Ultra** | [`AnimalCrossing-PICO-v0.9.3-pico2.zip`](https://github.com/Bfglix/animal-crossing-vr/releases/latest) from [this repository's Releases page](https://github.com/Bfglix/animal-crossing-vr/releases) | PICO 4 Ultra + a Windows computer with a USB cable for setup |
+| **Standalone PICO 4 Ultra** | [`AnimalCrossing-PICO-v0.9.3-pico3.zip`](https://github.com/Bfglix/animal-crossing-vr/releases/latest) from [this repository's Releases page](https://github.com/Bfglix/animal-crossing-vr/releases) | PICO 4 Ultra + a Windows computer with a USB cable for setup |
 | Windows PC VR | [Upstream release](https://github.com/LiquidAzir/animal-crossing-vr/releases/latest) | Working recompiled PC version + SteamVR |
 
 All versions require your own **Animal Crossing USA Rev 0 (GAFE01_00)** disc image: `.iso`, `.gcm`, or `.ciso`. No ROMs or saves are included.
@@ -30,11 +34,22 @@ All versions require your own **Animal Crossing USA Rev 0 (GAFE01_00)** disc ima
 ### New features
 
 - **PICO 4 Ultra support.** The app launches in immersive mode on PICO OS and binds the native `pico4_controller` profile on both hands, with a generic controller profile as a fallback. The Windows installer recognises PICO headsets.
-- **3D trees.** In VR, the flat tree cards become solid low-poly trunks wrapped in their own bark: broadleaf trees spread into four roots and taper, cedars taper more, and palm trunks are stacked segments, swollen at the ground and gently bowed. Stumps and the trunk pieces that fall when you chop a tree are solid too, and they line up with where the tree splits. Canopies, fruit, coconuts and lights sit centred on their trunks, also during the shake and chop animations. Broadleaf canopies are drawn a second time, a quarter turn around the trunk, so the leaves have volume from every side.
+- **3D trees.** In VR, the flat tree cards become solid low-poly trunks wrapped in their own bark: broadleaf trees spread into four roots and taper, cedars taper more, and palm trunks are stacked segments, swollen at the ground and gently bowed. Stumps and the trunk pieces that fall when you chop a tree are solid too, and they line up with where the tree splits. Canopies, fruit, coconuts and lights sit centred on their trunks, also during the shake and chop animations. Each tree stands on the centre of its tile, where the game's collision is, so you bump into the trunk itself and not beside it. Broadleaf canopies are drawn a second time, a quarter turn around the trunk, so the leaves have volume from every side.
 - **Tree detail setting.** Full-detail trunks are used within a chosen distance of you, and a cheaper solid trunk beyond it. Choose **Tree detail** in VR Settings: all cheap; full detail within 2, 3, 5 (default), 8, 12, 24 or 48 tiles; or all full. The change applies immediately.
 - **Arm IK body.** In first person you see your character's body and arms. Each arm bends toward its controller, and held tools and items follow your hands. The body is scaled to a person's arm reach, with its feet on the ground and its shoulders under your head. Toggle it with **Arm IK** in VR Settings (on by default).
-- **Grab items with your hands.** In first person outdoors, point a controller at an item on the ground. It is marked with four corners, and its name appears above it in the game's thought bubble. Hold that hand's grip to pick the item up; it follows your hand, turned to face you, while you hold the grip. Release the grip to drop it onto the nearest free spot under your hand. Release it behind your head, over your shoulder, to put it in your pockets; bells go into your wallet. The controller pulses when your hand is in that spot. Only one item is selected at a time: the last one you pointed at.
-- **e-Reader gifts at the post office.** The e-Reader Transfer Machine has a new **Special gifts** choice. It mails any of the four NES games that once came on e-Reader cards (Ice Climber, Mario Bros., Super Mario Bros. and The Legend of Zelda) to your house. If your mailbox is full, the post office delivers it later. The other code-only items still come from Tom Nook's secret codes, as in the original game.
+- **Grab items with your hands.** In first person outdoors, point a free hand's controller at an item on the ground from within 1.5 m. A hand holding a tool, an umbrella or another item can't select or grab anything. The item is marked with four corners, and its name appears above it in the game's thought bubble. Hold that hand's grip to pick the item up; it follows your hand, turned to face you, while you hold the grip. Release the grip to drop it onto the nearest free spot under your hand. Release it behind your head, over your shoulder, to put it in your pockets; bells go into your wallet. The controller pulses when your hand is in that spot. Only one item is selected at a time: the last one you pointed at. Move your hand more than 1.5 m away and the selection goes.
+- **e-Reader gifts at the post office.** The e-Reader Transfer Machine has a new **Special gifts** choice. It mails any of the four NES games that once came on e-Reader cards (Ice Climber, Mario Bros., Super Mario Bros. and The Legend of Zelda) to your house. If your mailbox is full, the post office delivers it later. The other code-only items come by mail as secret codes (see below).
+- **Secret codes by mail.** On your second day in town, an anonymous friend writes to you, then mails you Tom Nook's secret codes for every code-only item: the NES games and the Nintendo items, two codes per letter. Each code is made for your own name and town, so Tom Nook accepts it when you give it to him.
+- **Physics-based fishing.** In first person, fishing is now a hands-on mini-game:
+  - **Casting.** The bobber hangs from the rod tip on its line and swings as you move. Hold the right trigger, swing the rod and let go: the bobber flies the way your hand was moving, farther the faster you swing. On the ground it bounces and rolls. Where it splashes into water, fishing starts.
+  - **The rod.** It bends toward the line when you pull and straightens gradually as you lower it. A nibble twitches the tip, a bite pulls it down hard, and pulling hard drags the bobber toward you.
+  - **Hooking.** Yank the rod up to hook a fish that bites. Too early, on a nibble, scares it away.
+  - **Reeling.** A reel hangs under the rod. Squeeze the left grip at its crank and turn it forward to reel in. A caught fish hangs from your line, and when you land it, only the fish swings back to you, without the bobber.
+- **NES games on a TV in your room.** Playing an NES console in your house no longer blacks out the room and switches to the emulated game. The room stays around you, and the game plays on a TV screen that appears right in front of you, with an old-TV look. When you quit, you are back in your room, and the game saves the NES data as usual.
+- **Haptics.** The controllers now give feedback:
+  - **Axe and shovel.** The hand holding the tool vibrates when it hits: a short jolt on rock or wood, a softer one on bushes and items, a longer rumble when a tree comes down, and a thud for each dig or fill.
+  - **Fishing.** The rod hand pulses when you cast. The left hand pulses when it takes the crank, and the reel clicks in both hands as it turns.
+  - **Grabbing.** A grabbed item gives a tick, and the controller pulses while you hold the item over your shoulder.
 
 ### Quality-of-life changes
 - **Seat in the intro train.** In VR you sit on a seat facing Rover across the aisle, at a passenger's eye height, and he looks at you while he talks. The open back of the carriage is closed with a door wall and another row of seats. Set `vr_intro_seat_view = 0` in the game's settings file to use the original camera position.
@@ -44,6 +59,17 @@ All versions require your own **Animal Crossing USA Rev 0 (GAFE01_00)** disc ima
 - **No name bubble when you walk near items.** In VR, the game's own bubble that showed an item's name when you stood near it is turned off; it floated on the flat menu panel, away from the item. Point at an item to see its name instead.
 - **Sitting in the boat.** On the boat to the island your body sits on the seat instead of floating above it. While you are seated, the view faces the way your body faces and follows the boat as it turns. Right-stick turning is off; you can still look around with your head.
 - **Smaller hands.** The hand visuals are half their old size, closer to a person's hands.
+
+### Visual fixes
+
+- **House lights.** Seen through a house's door from an angle, the dark (or, at night, lit) plane inside used to end just past the door, showing the hollow model behind it. It now fills the shape of the house's front wall, up into the gable, without poking out through the walls or the roof. Nook's Cranny, the tailor and the post office get the same, just behind their front walls, and the police station's plane fills its entrance exactly.
+- **Train station.** The fences beside the tracks line up with the platform's edge, and the L-shaped wall where the porter stands is no longer drawn twice.
+- **Intro train windows.** Looking down out of the train's windows, you now see ground under the passing trees instead of a dark void.
+- **Mailboxes.** Dark flickering lines on the walls and roof of the mailboxes are gone.
+
+### Sound fix
+
+- **Stray notes.** When a villager or an instrument started a short tune, a random note, often a drum hit, could play. The game wrote the tune's new notes while the audio thread was still playing the old ones; it now waits for the audio thread first.
 
 ### Crash fixes
 
@@ -67,7 +93,7 @@ You install the game's APK on the headset, then copy your disc image into the ga
 #### 2. Prepare the PC
 
 1. Download Google's [platform-tools for Windows](https://developer.android.com/tools/releases/platform-tools) and extract it to `C:\platform-tools`.
-2. From [this repository's Releases page](https://github.com/Bfglix/animal-crossing-vr/releases/latest), download **`AnimalCrossing-PICO-v0.9.3-pico2.apk`** and save it in `C:\platform-tools`.
+2. From [this repository's Releases page](https://github.com/Bfglix/animal-crossing-vr/releases/latest), download **`AnimalCrossing-PICO-v0.9.3-pico3.apk`** and save it in `C:\platform-tools`.
 3. Copy your disc image into `C:\platform-tools` and rename it **`AnimalCrossing.iso`**. If your file is a `.ciso` or `.gcm`, keep that extension and use it in the commands below.
 4. Open `C:\platform-tools` in File Explorer, type `cmd` in the address bar and press Enter. A Command Prompt opens in that folder.
 5. Type `adb devices` and press Enter. Your headset must be listed as `device`. If it says `unauthorized`, accept the prompt in the headset and try again.
@@ -75,7 +101,7 @@ You install the game's APK on the headset, then copy your disc image into the ga
 #### 3. Install the APK
 
 ```bat
-adb install -r AnimalCrossing-PICO-v0.9.3-pico2.apk
+adb install -r AnimalCrossing-PICO-v0.9.3-pico3.apk
 ```
 
 Wait until it prints `Success`.
@@ -109,7 +135,7 @@ The size it shows must match the size in bytes of your file on the PC (right-cli
 
 Unplug the cable. In the PICO **Library**, switch the source filter to **Unknown**, then open **Animal Crossing**.
 
-> **Shortcut:** the release ZIP (`AnimalCrossing-PICO-v0.9.3-pico2.zip`) contains `Install-Pico.cmd`, which does steps 3 and 4 for you and verifies the copy. Extract the ZIP, put `platform-tools` inside the extracted folder, close the game on the headset, and double-click `Install-Pico.cmd`.
+> **Shortcut:** the release ZIP (`AnimalCrossing-PICO-v0.9.3-pico3.zip`) contains `Install-Pico.cmd`, which does steps 3 and 4 for you and verifies the copy. Extract the ZIP, put `platform-tools` inside the extracted folder, close the game on the headset, and double-click `Install-Pico.cmd`.
 
 **Updating:** install the new APK with step 3 only. Your ROM, saves and settings are kept. Do not uninstall the game or clear its data: that deletes the ROM and your saves. If `adb install` fails with `INSTALL_FAILED_UPDATE_INCOMPATIBLE`, the copy on your headset came from a different build; back up your saves first (see **MANUAL.md** in the release ZIP) before uninstalling it.
 
@@ -211,7 +237,7 @@ These are the default bindings. The PICO 4 Ultra column applies to the standalon
 | Open town map (once obtained) | Left **X** | Left **A** |
 | Previous / next pocket tool | Hold left grip + left stick **left / right** | Hold left grip + left stick **left / right** |
 | Put tool away | Hold left grip + left stick **down** | Hold left grip + left stick **down** |
-| Grab an item on the ground (first person, outdoors) | Point at it, hold that hand's grip | Point at it, hold that hand's grip |
+| Grab an item on the ground (first person, outdoors) | Point a free hand at it from within 1.5 m, hold that hand's grip | Point at it, hold that hand's grip |
 | Toggle lights in your house / island cottage | Right stick click | Right stick click |
 | Toggle first person / third person | Hold left grip, then press **Y** | Hold left grip, then press left **B** |
 | Recenter view | Press **X + Y** together | Press left **A + B** together |
@@ -219,9 +245,11 @@ These are the default bindings. The PICO 4 Ultra column applies to the standalon
 
 Tool shortcuts work during normal outdoor movement and use tools in your pockets. Putting a tool away needs an empty pocket slot. Holding left grip changes the left stick to D-pad input, so release it to walk again.
 
-**Motion tools:** in first person, equip a net, axe, shovel, or fishing rod and swing your **right controller** to use it. **A/right trigger** also works. Look toward your target with the axe, shovel, or rod; the net follows your hand. Let your hand slow between swings. Gestures are disabled in menus and dialogue, and can be turned off in VR Settings.
+**Motion tools:** in first person, equip a net, axe or shovel and swing your **right controller** to use it. **A/right trigger** also works. Look toward your target with the axe or shovel; the net follows your hand. Let your hand slow between swings. Gestures are disabled in menus and dialogue, and can be turned off in VR Settings.
 
-**Grabbing:** a grip only grabs when its hand is pointing at a selected item. Otherwise it does its usual job (right grip runs, left grip changes the left stick to D-pad input). See [Grab items with your hands](#new-features) for dropping and pocketing.
+**Fishing:** in first person, hold the **right trigger**, swing the rod and let go to cast. Yank the rod up when a fish bites. To reel in, squeeze the **left grip** at the reel's crank and turn it forward, or press **A/right trigger** as before. See [Physics-based fishing](#new-features).
+
+**Grabbing:** a grip only grabs when its hand is free (not holding a tool) and pointing at a selected item within 1.5 m. Otherwise it does its usual job (right grip runs, left grip changes the left stick to D-pad input). See [Grab items with your hands](#new-features) for dropping and pocketing.
 
 **VR Settings:** left stick **up/down** selects a row, **left/right** changes its value, **A/right trigger** confirms, and **B/left trigger** goes back or resumes. Choose **Apply** to save changes, then resume; unapplied edits prompt before being discarded. Settings include hand visuals (**off by default**), **Arm IK** (on by default), **Tree detail**, smooth/snap turning, motion swings, and volume. Open this menu during gameplay; it is unavailable on the title screen or inside NES games.
 

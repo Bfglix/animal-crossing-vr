@@ -1387,6 +1387,12 @@ extern "C" int pc_vr_grab_captured(int hand) {
     (void)hand;
     return 0;
 }
+/* OpenVR: no velocity reported here; VR fishing falls back to the buttons. */
+extern "C" int pc_vr_hand_velocity(int hand, float vel[3]) {
+    (void)hand; (void)vel;
+    return 0;
+}
+
 extern "C" void pc_vr_haptic_pulse(int hand, float amplitude, int duration_ms) {
     (void)hand; (void)amplitude; (void)duration_ms;
 }

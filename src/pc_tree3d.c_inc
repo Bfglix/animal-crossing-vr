@@ -1258,6 +1258,74 @@ Gfx* pc_tree3d_mesh(Gfx* card, Gfx* mat, int solid_ok) {
     return solid_ok ? solid : far;
 }
 
+/* VR: a solid trunk stands where its card met the ground, and for the fixed
+ * overhead camera every card's foot is drawn in front of (+z, south of) its
+ * tile's centre: 3 to 8 units for the trees, 1 to 9.5 for the stumps. A
+ * tree's or stump's collision is a circle on the tile's centre, so up close
+ * it sat to one side of the trunk. This is the move, in the part's model
+ * units (x, z of the standing frame), that stands its trunk on the centre: a
+ * trunk or a stump by its own foot, a canopy (standing or animated), its
+ * fruit or its lights by their tree type's trunk. The caller moves the part's
+ * whole matrix by it, before any animation, so every part of one tree moves
+ * alike and they stay where they were on one another. FALSE: not a tree
+ * part with a foot to go by (a falling piece, which goes with its animated
+ * canopy), or its trunk cannot be read. */
+#define PC_T3D_FOOT_CACHE 64
+
+static int pc_t3d_foot(Gfx* card, int kind, int species, double* x, double* z) {
+    static struct {
+        const Gfx* card;
+        double x, z;
+        int ok;
+    } cache[PC_T3D_FOOT_CACHE];
+    static int count;
+    pc_t3d_trunk_c tr;
+    int ncopy, i, ok;
+
+    for (i = 0; i < count; i++) {
+        if (cache[i].card == card) {
+            *x = cache[i].x;
+            *z = cache[i].z;
+            return cache[i].ok;
+        }
+    }
+    ok = pc_t3d_parse(card, NULL, kind, species, FALSE, &tr, &ncopy);
+    *x = ok ? tr.base[0] : 0.0;
+    *z = ok ? tr.base[2] : 0.0;
+    if (count < PC_T3D_FOOT_CACHE) {
+        cache[count].card = card;
+        cache[count].x = *x;
+        cache[count].z = *z;
+        cache[count].ok = ok;
+        count++;
+        printf("[VRTree] %p: foot at (%.0f, %.0f), the tree moves onto its tile's centre\n", (void*)card, *x, *z);
+    }
+    return ok;
+}
+
+int pc_tree3d_tile_shift(const Gfx* card, float out[2]) {
+    int i, ok = FALSE;
+    double x = 0, z = 0;
+
+    if (card == NULL) return FALSE;
+    for (i = 0; i < (int)(sizeof(pc_t3d_kinds) / sizeof(pc_t3d_kinds[0])); i++) {
+        const pc_t3d_kind_c* k = &pc_t3d_kinds[i];
+
+        if (k->dl != card) continue;
+        if (k->kind == PC_T3D_TRUNK || k->kind == PC_T3D_STUMP) {
+            ok = pc_t3d_foot((Gfx*)card, k->kind, k->species, &x, &z);
+        } else if ((k->kind == PC_T3D_CANOPY || k->kind == PC_T3D_CANOPY_FX) && k->key >= 0 &&
+                   k->key < PC_T3D_NKEYS) {
+            ok = pc_t3d_foot(pc_t3d_keys[k->key].trunk, PC_T3D_TRUNK, PC_T3D_BROADLEAF, &x, &z);
+        }
+        break;
+    }
+    if (!ok) return FALSE;
+    out[0] = (float)-x;
+    out[1] = (float)-z;
+    return TRUE;
+}
+
 /* VR: the fruit on a tree (every kind uses the apple list with its own
  * texture) and the coconuts on a palm are flat quads facing the fixed
  * overhead camera. Each one is turned about its own vertical axis to face

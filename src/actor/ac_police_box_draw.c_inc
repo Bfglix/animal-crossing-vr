@@ -5,6 +5,83 @@ extern Gfx obj_w_kouban_window_model[];
 
 #ifdef TARGET_PC
 #include "pc_structure_back.h"
+#include <stdint.h>
+#include <stdio.h>
+
+extern Gfx obj_s_kouban_light_model[], obj_w_kouban_light_model[];
+extern Vtx obj_s_kouban_v[], obj_w_kouban_v[];
+extern int pc_vr_active(void);
+extern int pc_fp_view_is_active(void);
+
+/* VR: the dark (or lit) screen in the police box's entrance. On the disc it
+ * hangs 1000 units back in the entrance alcove (x + z = 4243, off centre by
+ * 200), and the alcove has no left side: from a headset you look past its edge
+ * into the hollow box. Here it fills the entrance itself, the alcove's mouth
+ * between the octagon's corners (1414, 4243) and (4243, 1414), from the floor
+ * to the lintel's foot at 7600; nothing else lies on that plane. A copy of the
+ * model list, with a copy of the light list loading the moved quad; the rest
+ * of the model is the original's. NULL: not as expected, draw the original. */
+static Gfx* aPBOX_pc_entrance_model(int winter) {
+    static Gfx* const models[2] = { obj_s_kouban_model, obj_w_kouban_model };
+    static Gfx* const lights[2] = { obj_s_kouban_light_model, obj_w_kouban_light_model };
+    static Gfx model_copy[2][8];
+    static Gfx light_copy[2][10];
+    static Vtx quad[2][4];
+    static s8 state[2]; /* 0 not tried, 1 ready, -1 left as it is */
+    Vtx* const vtx[2] = { obj_s_kouban_v + 10, obj_w_kouban_v + 44 };
+    int i;
+
+    if (state[winter] == 0) {
+        int why = 0;
+        int load = -1;
+        int call = -1;
+
+        state[winter] = -1;
+        for (i = 0; i < 8; i++) {
+            light_copy[winter][i] = lights[winter][i];
+            if ((lights[winter][i].words.w0 >> 24) == G_VTX) {
+                if (((uintptr_t)lights[winter][i].words.w1 & ~(uintptr_t)1) == (uintptr_t)vtx[winter] &&
+                    ((lights[winter][i].words.w0 >> 12) & 0xFF) == 4 && load < 0) {
+                    load = i;
+                } else {
+                    why = 1;
+                }
+            }
+            if ((lights[winter][i].words.w0 >> 24) == G_ENDDL) break;
+        }
+        if (i == 8) why = 2;
+        if (load < 0) why = why ? why : 3;
+        for (i = 0; why == 0 && i < 4; i++) {
+            quad[winter][i] = vtx[winter][i];
+            if (quad[winter][i].v.ob[0] == 3394 && quad[winter][i].v.ob[2] == 849) {
+                quad[winter][i].v.ob[0] = 4243;
+                quad[winter][i].v.ob[2] = 1414;
+            } else if (quad[winter][i].v.ob[0] == 566 && quad[winter][i].v.ob[2] == 3677) {
+                quad[winter][i].v.ob[0] = 1414;
+                quad[winter][i].v.ob[2] = 4243;
+            } else {
+                why = 4;
+            }
+        }
+        for (i = 0; why == 0 && i < 8; i++) {
+            model_copy[winter][i] = models[winter][i];
+            if ((models[winter][i].words.w0 >> 24) == G_DL &&
+                ((uintptr_t)models[winter][i].words.w1 & ~(uintptr_t)1) == (uintptr_t)lights[winter]) {
+                call = i;
+            }
+            if ((models[winter][i].words.w0 >> 24) == G_ENDDL) break;
+        }
+        if (why == 0 && (i == 8 || call < 0)) why = 5;
+        if (why == 0) {
+            gSPVertex(&light_copy[winter][load], quad[winter], 4, 0);
+            gSPDisplayList(&model_copy[winter][call], light_copy[winter]);
+            state[winter] = 1;
+        }
+        printf("[PoliceLight] %s: %s (%d)\n", winter ? "winter" : "summer",
+               why == 0 ? "screen in the entrance" : "left as on the disc", why);
+    }
+    return state[winter] > 0 ? model_copy[winter] : NULL;
+}
 #endif
 
 static void aPBOX_actor_draw(ACTOR* actor, GAME* game) {
@@ -71,7 +148,15 @@ static void aPBOX_actor_draw(ACTOR* actor, GAME* game) {
         gSPSegment(poly_opa++, G_MWO_SEGMENT_8, pal);
         gDPPipeSync(poly_opa++);
         gDPSetEnvColor(poly_opa++, r1, g1, b1, 0);
+#ifdef TARGET_PC
+        {
+            Gfx* entrance = (pc_vr_active() || pc_fp_view_is_active()) ? aPBOX_pc_entrance_model(winter) : NULL;
+
+            gSPDisplayList(poly_opa++, entrance != NULL ? entrance : displayList[winter]);
+        }
+#else
         gSPDisplayList(poly_opa++, displayList[winter]);
+#endif
 #ifdef TARGET_PC
         {
             extern int cKF_shell_wanted(void);

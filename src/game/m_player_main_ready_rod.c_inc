@@ -58,6 +58,17 @@ static void Player_actor_request_proc_index_fromReady_rod(ACTOR* actor, GAME* ga
 
     xyz_t pos;
 
+#ifdef TARGET_PC
+    /* VR: the swing already wound up; the bobber goes where it was thrown */
+    if (pc_fish.cast_pending && player->keyframe0.frame_control.current_frame >= 4.0f) {
+        if (pc_fish_cast_target(actor, &pos)) {
+            Player_actor_request_main_cast_rod(game, &pos, mPlayer_REQUEST_PRIORITY_21);
+        } else {
+            Player_actor_request_main_air_rod(game, mPlayer_REQUEST_PRIORITY_21);
+        }
+        return;
+    }
+#endif
     if (player->keyframe0.frame_control.current_frame >= 10.0f) {
         s16 rot;
         int ready;

@@ -326,6 +326,9 @@ extern int g_ckf_shell_pass;
  * as the solid version of its flat card. */
 extern int g_ckf_tree3d;
 extern Gfx* pc_tree3d_mesh(Gfx* card, Gfx* mat, int solid_ok);
+/* The move (model units, x and z) that stands a tree part's tree on its
+ * tile's centre, where its collision is; FALSE: none. */
+extern int pc_tree3d_tile_shift(const Gfx* card, float out[2]);
 /* Measured centre for plain-DL fixtures (museum, police box): combined
  * AABB of the lists, cached by dls[0]. Returns 1 when a shell may draw. */
 extern int pc_solid_shell_measure_dls(Gfx* const* dls, int count, f32* out_centre);

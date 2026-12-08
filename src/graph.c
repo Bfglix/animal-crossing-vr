@@ -32,6 +32,7 @@
 #include "pc_pause_menu.h"
 #include "pc_profiler.h"
 #include "pc_vr.h"
+#include "pc_nes_room.h"
 extern int g_pc_running;
 #endif
 
@@ -209,6 +210,7 @@ static void graph_task_set00(GRAPH* this) {
                 }
                 if (pc_vr_active()) {
                     pc_vr_end_scene_passes();
+                    pc_nes_room_render(); /* onto the panel, before it is shown */
                     pc_vr_compose_and_submit();
                 }
             }

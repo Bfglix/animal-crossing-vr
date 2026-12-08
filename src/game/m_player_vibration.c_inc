@@ -4,24 +4,43 @@ static void Player_actor_set_viblation_common1(int total_frames, int attack_type
                   0.0f);
 }
 
+#ifdef TARGET_PC
+/* VR: the disc's rumble does not reach the controllers, so the shovel's and
+ * the axe's hits pulse the controller holding the tool (the right), each as
+ * strong and long as the disc's pattern for it. */
+static void Player_actor_vr_tool_haptic(f32 amplitude, int duration_ms) {
+    if (pc_vr_active()) {
+        pc_vr_haptic_pulse(1, amplitude, duration_ms);
+    }
+}
+#define PLAYER_VR_TOOL_HAPTIC(amplitude, duration_ms) Player_actor_vr_tool_haptic(amplitude, duration_ms)
+#else
+#define PLAYER_VR_TOOL_HAPTIC(amplitude, duration_ms) ((void)0)
+#endif
+
 static void Player_actor_set_viblation_Dig_scoop(void) {
     Player_actor_set_viblation_common1(100, 1, 7, 1, 0, 18, 0);
+    PLAYER_VR_TOOL_HAPTIC(0.7f, 130); /* the blade into the soil */
 }
 
 static void Player_actor_set_viblation_Dig_scoop_stump(void) {
     Player_actor_set_viblation_common1(100, 1, 8, 1, 1, 60, 0);
+    PLAYER_VR_TOOL_HAPTIC(0.85f, 320); /* prising out a stump */
 }
 
 static void Player_actor_set_viblation_Fill_scoop(void) {
     Player_actor_set_viblation_common1(80, 1, 8, 1, 6, 60, 0);
+    PLAYER_VR_TOOL_HAPTIC(0.5f, 220); /* filling a hole */
 }
 
 static void Player_actor_set_viblation_Reflect_scoop_hard(void) {
     Player_actor_set_viblation_common1(100, 1, 9, 1, 3, 9, 0);
+    PLAYER_VR_TOOL_HAPTIC(1.0f, 110); /* shovel or axe on rock or wood */
 }
 
 static void Player_actor_set_viblation_Reflect_scoop_soft(void) {
     Player_actor_set_viblation_common1(90, 1, 1, 1, 2, 4, 0);
+    PLAYER_VR_TOOL_HAPTIC(0.45f, 60); /* a bush, an item, a snowman */
 }
 
 static void Player_actor_set_viblation_Swing_net(void) {
@@ -42,6 +61,7 @@ static void Player_actor_set_viblation_Axe_soft(void) {
 
 static void Player_actor_set_viblation_Axe_cut(void) {
     Player_actor_set_viblation_common1(100, 1, 10, 1, 3, 36, 0);
+    PLAYER_VR_TOOL_HAPTIC(1.0f, 280); /* the tree comes down */
 }
 
 static void Player_actor_set_viblation_Tumble(void) {

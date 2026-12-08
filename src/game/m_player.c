@@ -36,6 +36,7 @@
 #include "dataobject.h"
 #include "libforest/gbi_extensions.h"
 #include "m_watch_my_step.h"
+#include "pc_special_present.h"
 #endif
 
 static int l_skip_other_func_set_wade = FALSE;
@@ -368,6 +369,11 @@ static int Player_actor_request_main_demo_getoff_boat_all(GAME* game, const xyz_
 
 /* Tool Models */
 #include "../src/game/m_player_tools.c_inc"
+
+#ifdef TARGET_PC
+/* VR: cast by swinging, hook by yanking, a reel to crank */
+#include "../src/game/m_player_vr_fishing.c_inc"
+#endif
 
 /* Common */
 #include "../src/game/m_player_controller.c_inc"
@@ -1608,6 +1614,65 @@ static void Player_actor_main_Demo_get_golden_axe_wait(ACTOR*, GAME*);
     }
 #endif
 
+#ifdef TARGET_PC
+/* VR intro train, seated in first person (Camera2_pc_vr_train_seated): the
+ * player sits as in the boat, on the seat straight across from Rover. In the
+ * original the character waits unseen under the carriage floor (y 0, the floor
+ * is y 40) at x 120, z 340. Here, every frame, after its own update:
+ * - it sits (the chair's sitting pose; set again if anything changed it),
+ * - faces Rover (-z; he sits at x 100, z 280 facing +z),
+ * - with its hips (the arm-IK body pins them, m_player_draw.c_inc) on the
+ *   left-hand seat of the added back row: x 100 as Rover, z 345 (the backrest
+ *   is at z 350), 4 above the cushion's top (y 62),
+ * - and right-stick turning is off, as in the boat. */
+#define PLAYER_PC_TRAIN_HIP_X 100.0f
+#define PLAYER_PC_TRAIN_HIP_Y 66.0f
+#define PLAYER_PC_TRAIN_HIP_Z 345.0f
+
+static void Player_actor_pc_train_seat(ACTOR* actorx, GAME* game) {
+    extern int Camera2_pc_vr_train_seated(void);
+    static int seated = FALSE;
+    PLAYER_ACTOR* player = (PLAYER_ACTOR*)actorx;
+    int idx = player->now_main_index;
+
+    if (!Camera2_pc_vr_train_seated() || !mPlayer_MAIN_INDEX_VALID(idx) || idx == mPlayer_INDEX_DMA ||
+        idx == mPlayer_INDEX_HIDE) {
+        if (seated) {
+            printf("[VRTrain] player seat released\n");
+        }
+        seated = FALSE;
+        return;
+    }
+    if (!seated) {
+        seated = TRUE;
+        Player_vr_ik.seat_hip_valid = FALSE; /* measured again in this pose */
+        printf("[VRTrain] player seated across from Rover (state %d, at %.0f, %.0f, %.0f)\n", idx,
+               actorx->world.position.x, actorx->world.position.y, actorx->world.position.z);
+    }
+    if (player->animation0_idx != mPlayer_ANIM_SITDOWN_WAIT1) {
+        Player_actor_InitAnimation_Base1(actorx, game, mPlayer_ANIM_SITDOWN_WAIT1, mPlayer_ANIM_SITDOWN_WAIT1, 1.0f,
+                                         1.0f, 0.5f, -5.0f, 0);
+    }
+    actorx->shape_info.rotation.y = (s16)0x8000;
+    actorx->world.angle.y = (s16)0x8000;
+    actorx->speed = 0.0f;
+    actorx->position_speed.x = 0.0f;
+    actorx->position_speed.y = 0.0f;
+    actorx->position_speed.z = 0.0f;
+    if (Player_vr_ik.seat_hip_valid) {
+        actorx->world.position.x = PLAYER_PC_TRAIN_HIP_X - Player_vr_ik.seat_hip_off[0];
+        actorx->world.position.y = PLAYER_PC_TRAIN_HIP_Y - Player_vr_ik.seat_hip_off[1];
+        actorx->world.position.z = PLAYER_PC_TRAIN_HIP_Z - Player_vr_ik.seat_hip_off[2];
+    } else {
+        /* until the first seated draw measures the hips: on the floor there */
+        actorx->world.position.x = PLAYER_PC_TRAIN_HIP_X;
+        actorx->world.position.y = 40.0f;
+        actorx->world.position.z = PLAYER_PC_TRAIN_HIP_Z;
+    }
+    pc_fp_lock_turning(actorx->shape_info.rotation.y);
+}
+#endif
+
 extern void Player_actor_move(ACTOR* actorx, GAME* game) {
     static const mPlayer_MAIN_PROC proc[] = {
         &Player_actor_main_Dma,
@@ -1740,17 +1805,22 @@ extern void Player_actor_move(ACTOR* actorx, GAME* game) {
     if (mPlayer_MAIN_INDEX_VALID(idx) == FALSE || proc[idx] == NULL) {
         return;
     }
+#ifdef TARGET_PC
+    pc_fish_update(actorx, game);
+#endif
 
     (*proc[idx])(actorx, game);
     Player_actor_move_other_func2(actorx, game); //
 #ifdef TARGET_PC
     pc_grab_update(actorx, game);
+    pc_code_letters_update();
     /* seated in the boat: no right-stick turning, the view faces the way the body does */
     idx = player->now_main_index;
     if (idx == mPlayer_INDEX_DEMO_GETON_BOAT_SITDOWN || idx == mPlayer_INDEX_DEMO_GETON_BOAT_WAIT ||
         idx == mPlayer_INDEX_DEMO_GETON_BOAT_WADE || idx == mPlayer_INDEX_DEMO_GETOFF_BOAT_STANDUP) {
         pc_fp_lock_turning(actorx->shape_info.rotation.y);
     }
+    Player_actor_pc_train_seat(actorx, game);
 #endif
 
 #ifdef PC_ENHANCEMENTS

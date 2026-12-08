@@ -93,6 +93,13 @@ Gfx obj_s_post_main_model[] = {
     gsDPSetTile_Dolphin(G_DOLPHIN_TLUT_DEFAULT_MODE, 0, 15, GX_CLAMP, GX_CLAMP, 0, 0),
     gsDPSetPrimColor(0, 128, 255, 255, 255, 255),
     gsSPLoadGeometryMode(G_ZBUFFER | G_SHADE | G_CULL_BACK | G_FOG | G_LIGHTING | G_SHADING_SMOOTH),
+#ifdef TARGET_PC
+    /* VR draws both sides of world geometry. The box's walls and roof are
+     * modelled twice, outside and inside, on the same planes and wound
+     * opposite ways (the door the same, front and back), so both sides
+     * drawn together depth-fight in dark lines. Keep their own culling. */
+    gsSPSetGeometryMode(G_PC_AUTHORED_CULL),
+#endif
     gsSPVertex(&obj_s_post_v[16], 25, 0),
     gsSPNTrianglesInit_5b(4, 0, 1, 2, 0, 2, 3, 1, 4, 5),
     gsSPNTriangles_5b(1, 5, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0),
@@ -109,6 +116,9 @@ Gfx obj_s_post_main_model[] = {
     gsSPNTrianglesInit_5b(10, 0, 1, 2, 0, 2, 3, 1, 4, 5),
     gsSPNTriangles_5b(1, 5, 2, 6, 0, 3, 6, 3, 7, 8, 9, 10),
     gsSPNTriangles_5b(8, 10, 11, 9, 6, 7, 9, 7, 10, 0, 0, 0),
+#ifdef TARGET_PC
+    gsSPClearGeometryMode(G_PC_AUTHORED_CULL),
+#endif
     gsSPEndDisplayList(),
 };
 
@@ -122,12 +132,18 @@ Gfx obj_s_post_front_model[] = {
     gsDPSetTileSize(G_TX_RENDERTILE, 0, 0, 124, 124),
     gsDPSetPrimColor(0, 128, 255, 255, 255, 255),
     gsSPLoadGeometryMode(G_ZBUFFER | G_SHADE | G_CULL_BACK | G_FOG | G_LIGHTING | G_SHADING_SMOOTH),
+#ifdef TARGET_PC
+    gsSPSetGeometryMode(G_PC_AUTHORED_CULL),
+#endif
     gsSPVertex(&obj_s_post_v[8], 8, 0),
     gsSPNTrianglesInit_5b(2, 0, 1, 2, 0, 2, 3, 0, 0, 0),
     gsDPSetTextureImage_Dolphin(G_IM_FMT_CI, G_IM_SIZ_4b, 16, 32, obj_s_post_front2_tex_txt),
     gsDPSetTile_Dolphin(G_DOLPHIN_TLUT_DEFAULT_MODE, 0, 15, GX_MIRROR, GX_CLAMP, 0, 0),
     gsDPSetTileSize(G_TX_RENDERTILE, 0, 0, 124, 124),
     gsSPNTrianglesInit_5b(2, 4, 5, 6, 4, 6, 7, 0, 0, 0),
+#ifdef TARGET_PC
+    gsSPClearGeometryMode(G_PC_AUTHORED_CULL),
+#endif
     gsSPEndDisplayList(),
 };
 

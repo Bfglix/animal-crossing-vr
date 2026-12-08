@@ -25,6 +25,12 @@
 unsigned int pc_image_base = 0;
 unsigned int pc_image_end = 0xFFFFFFFFu;
 
+/* The fruit-facing code (pc_tree3d_fruit_facing) names the game's fruit lists
+ * and its frame allocator; it is not under test here. */
+typedef struct { int unused; } GRAPH;
+#define GRAPH_ALLOC_TYPE(graph, type, n) ((type*)NULL)
+Gfx obj_s_tree5_apple_appleT_gfx_model[1], obj_s_palm5_cocoT_gfx_model[1], obj_w_palm5_cocoT_gfx_model[1];
+
 #define PC_T3D_KINDS_FILE "../pc/tests/vr_tree3d_kinds.c_inc"
 #include "../../src/pc_tree3d.c_inc"
 
@@ -465,6 +471,27 @@ int main(void) {
         CHECK(pc_tree3d_mesh(t3d_test_fruit, NULL, TRUE) == pc_tree3d_mesh(t3d_test_fruit, NULL, FALSE),
               "fruit has no extra layer");
         CHECK(pc_tree3d_mesh(t3d_test_leaf, NULL, TRUE) == pc_tree3d_mesh(t3d_test_leaf, NULL, TRUE), "canopy cached");
+    }
+
+    /* the move onto the tile's centre: every part of the tree type by its
+     * trunk's foot (2000, 500), the stump by its own (the same here); a
+     * falling piece, an unreadable trunk and other lists have none */
+    {
+        float s[2] = { 0, 0 };
+        Gfx* const parts[] = { t3d_test_trunk, t3d_test_leaf, t3d_test_fx_leaf, t3d_test_fruit, t3d_test_stump };
+        const char* const names[] = { "trunk", "canopy", "animated canopy", "fruit", "stump" };
+        char msg[96];
+        int i;
+
+        for (i = 0; i < 5; i++) {
+            s[0] = s[1] = 0;
+            snprintf(msg, sizeof(msg), "%s moves by its trunk's foot onto the tile's centre", names[i]);
+            CHECK(pc_tree3d_tile_shift(parts[i], s) && fabs(s[0] + 2000) < 2 && fabs(s[1] + 500) < 2, msg);
+        }
+        printf("tile shift: (%.0f, %.0f)\n", s[0], s[1]);
+        CHECK(!pc_tree3d_tile_shift(t3d_test_log, s), "a falling piece goes with its animated canopy");
+        CHECK(!pc_tree3d_tile_shift(t3d_test_two_loads, s), "an unreadable trunk does not move");
+        CHECK(!pc_tree3d_tile_shift(other_dl, s) && !pc_tree3d_tile_shift(NULL, s), "other lists do not move");
     }
 
     CHECK(pc_tree3d_mesh(t3d_test_two_loads, NULL, TRUE) == t3d_test_two_loads, "a list that is not one card stays");

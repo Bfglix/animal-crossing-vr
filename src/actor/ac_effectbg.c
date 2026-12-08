@@ -1058,6 +1058,23 @@ static void EffectBG_object_draw(EffectBg_c* efbg, GAME* game) {
 
     Matrix_translate(efbg->base_pos.x, efbg->base_pos.y, efbg->base_pos.z, MTX_LOAD);
     Matrix_scale(0.01f, 0.01f, 0.01f, MTX_MULT);
+#ifdef TARGET_PC
+    if (g_ckf_tree3d && efbg->keyframe.skeleton != NULL) {
+        /* the tree stands on its tile's centre as the standing one does,
+         * by its canopy's tree type (pc_tree3d_tile_shift), the whole
+         * animation with it */
+        cKF_Skeleton_R_c* skel = efbg->keyframe.skeleton;
+        float shift[2];
+        int j;
+
+        for (j = 0; j < skel->num_joints; j++) {
+            if (pc_tree3d_tile_shift(skel->joint_table[j].model, shift)) {
+                Matrix_translate(shift[0], 0.0f, shift[1], MTX_MULT);
+                break;
+            }
+        }
+    }
+#endif
 
     if (efbg->timer < 70) {
         gDPSetRenderMode(NEXT_POLY_OPA_DISP, G_RM_FOG_SHADE_A, G_RM_AA_ZB_TEX_EDGE2);

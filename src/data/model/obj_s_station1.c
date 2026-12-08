@@ -723,3 +723,78 @@ s16 cKF_c_obj_w_station3_tbl[] = { 0, 0, 0, 0, 0, 0, 0, 0, 900, 0, 0, 0, 0, 0, 9
 
 cKF_Animation_R_c cKF_ba_r_obj_w_station3 = { cKF_ckcb_r_obj_w_station3_tbl, NULL, NULL,
                                               cKF_c_obj_w_station3_tbl,      -1,   25 };
+
+#ifdef TARGET_PC
+/* VR: the station's low L-shaped wall (part t3, on the building's left:
+ * every triangle there no higher than 4000 and no further right than x 0)
+ * left out of the mirrored shell copy that c_keyframe.c draws to close the
+ * building's open back: reflected in depth and shrunk, it made a second L
+ * out of line with the platform. Generated from the lists above with the
+ * disc's vertex data; the real draw keeps the originals. */
+static Gfx pc_shell_obj_s_station1_t3_model[] = {
+    gsSPTexture(0, 0, 0, G_TX_RENDERTILE, G_ON),
+    gsDPLoadTLUT_Dolphin(15, 16, 1, anime_1_txt),
+    gsDPSetTextureImage_Dolphin(G_IM_FMT_CI, G_IM_SIZ_4b, 128, 32, obj_s_station1_t3_tex_txt),
+    gsDPSetTile_Dolphin(G_DOLPHIN_TLUT_DEFAULT_MODE, 0, 15, GX_MIRROR, GX_MIRROR, 0, 0),
+    gsSPLoadGeometryMode(G_ZBUFFER | G_SHADE | G_CULL_BACK | G_FOG | G_LIGHTING | G_SHADING_SMOOTH | G_DECAL_LEQUAL),
+    gsSPVertex(&obj_s_station1_v[8], 32, 0),
+    gsSPNTrianglesInit_5b(11, 8, 9, 10, 9, 11, 10, 9, 12, 11),
+    gsSPNTriangles_5b(13, 14, 15, 13, 16, 14, 13, 17, 16, 18, 19, 20),
+    gsSPNTriangles_5b(21, 22, 23, 24, 25, 26, 20, 27, 28, 29, 30, 31),
+    gsSPVertex(&obj_s_station1_v[40], 28, 0),
+    gsSPNTrianglesInit_5b(7, 0, 1, 2, 2, 3, 4, 5, 6, 7),
+    gsSPNTriangles_5b(8, 9, 10, 8, 11, 9, 12, 13, 14, 13, 15, 14),
+    gsSPEndDisplayList(),
+};
+
+static Gfx pc_shell_obj_w_station1_t3_model[] = {
+    gsSPTexture(0, 0, 0, G_TX_RENDERTILE, G_ON),
+    gsDPLoadTLUT_Dolphin(15, 16, 1, anime_1_txt),
+    gsDPSetTextureImage_Dolphin(G_IM_FMT_CI, G_IM_SIZ_4b, 128, 32, obj_w_station1_t3_tex_txt),
+    gsDPSetTile_Dolphin(G_DOLPHIN_TLUT_DEFAULT_MODE, 0, 15, GX_MIRROR, GX_MIRROR, 0, 0),
+    gsSPLoadGeometryMode(G_ZBUFFER | G_SHADE | G_CULL_BACK | G_FOG | G_LIGHTING | G_SHADING_SMOOTH | G_DECAL_LEQUAL),
+    gsSPVertex(&obj_w_station1_v[8], 32, 0),
+    gsSPNTrianglesInit_5b(14, 6, 7, 8, 7, 9, 8, 7, 10, 9),
+    gsSPNTriangles_5b(11, 12, 13, 11, 14, 12, 11, 15, 14, 16, 17, 18),
+    gsSPNTriangles_5b(18, 19, 20, 18, 21, 19, 18, 22, 23, 24, 25, 26),
+    gsSPNTriangles_5b(27, 28, 24, 24, 29, 30, 24, 31, 25, 0, 0, 0),
+    gsSPVertex(&obj_w_station1_v[40], 16, 0),
+    gsSPNTrianglesInit_5b(4, 0, 1, 2, 0, 3, 1, 2, 1, 4),
+    gsSPNTriangles_5b(1, 5, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+    gsSPEndDisplayList(),
+};
+
+static Gfx pc_shell_obj_s_station3_t3_model[] = {
+    gsSPTexture(0, 0, 0, G_TX_RENDERTILE, G_ON),
+    gsDPLoadTLUT_Dolphin(15, 16, 1, anime_1_txt),
+    gsDPSetTextureImage_Dolphin(G_IM_FMT_CI, G_IM_SIZ_4b, 128, 32, obj_s_station3_t3_tex_txt),
+    gsDPSetTile_Dolphin(G_DOLPHIN_TLUT_DEFAULT_MODE, 0, 15, GX_MIRROR, GX_MIRROR, 0, 0),
+    gsSPLoadGeometryMode(G_ZBUFFER | G_SHADE | G_CULL_BACK | G_FOG | G_LIGHTING | G_SHADING_SMOOTH | G_DECAL_LEQUAL),
+    gsSPVertex(&obj_s_station3_v[82], 20, 0),
+    gsSPNTrianglesInit_5b(2, 16, 17, 18, 16, 18, 19, 0, 0, 0),
+    gsSPEndDisplayList(),
+};
+
+static Gfx pc_shell_obj_w_station3_t3_model[] = {
+    gsSPTexture(0, 0, 0, G_TX_RENDERTILE, G_ON),
+    gsDPLoadTLUT_Dolphin(15, 16, 1, anime_1_txt),
+    gsDPSetTextureImage_Dolphin(G_IM_FMT_CI, G_IM_SIZ_4b, 128, 32, obj_w_station3_t3_tex_txt),
+    gsDPSetTile_Dolphin(G_DOLPHIN_TLUT_DEFAULT_MODE, 0, 15, GX_MIRROR, GX_MIRROR, 0, 0),
+    gsSPLoadGeometryMode(G_ZBUFFER | G_SHADE | G_CULL_BACK | G_FOG | G_LIGHTING | G_SHADING_SMOOTH | G_DECAL_LEQUAL),
+    gsSPVertex(&obj_w_station3_v[4], 20, 0),
+    gsSPNTrianglesInit_5b(2, 16, 17, 18, 16, 18, 19, 0, 0, 0),
+    gsSPEndDisplayList(),
+};
+
+/* the shell's list for a station part: the original, a copy without the
+ * wall, or NULL (nothing but wall) */
+Gfx* pc_station_shell_part(Gfx* dl) {
+    if (dl == obj_s_station1_t3_model) return pc_shell_obj_s_station1_t3_model;
+    if (dl == obj_w_station1_t3_model) return pc_shell_obj_w_station1_t3_model;
+    if (dl == obj_s_station2_t3_model) return NULL;
+    if (dl == obj_w_station2_t3_model) return NULL;
+    if (dl == obj_s_station3_t3_model) return pc_shell_obj_s_station3_t3_model;
+    if (dl == obj_w_station3_t3_model) return pc_shell_obj_w_station3_t3_model;
+    return dl;
+}
+#endif

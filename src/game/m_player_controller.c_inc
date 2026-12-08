@@ -51,6 +51,11 @@ static int Player_actor_CheckController_forRod(GAME* game) {
         if (mEv_IsTitleDemo()) {
             return mPlib_Get_controller_data_for_title_demo_p()->trigger_btn_a;
         }
+#ifdef TARGET_PC
+        if (pc_fish.on) {
+            return pc_fish_take_press(player->now_main_index);
+        }
+#endif
         return chkTrigger(BUTTON_A);
     }
 

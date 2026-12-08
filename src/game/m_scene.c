@@ -10,6 +10,9 @@
 #include "m_card.h"
 #include "m_submenu.h"
 #include "m_scene_ftr.h"
+#ifdef TARGET_PC
+#include "pc_nes_room.h"
+#endif
 
 static void mSc_set_bank_status_after(Object_Bank_c* bank) {
     bank->bank_id = ABS(bank->bank_id);
@@ -564,6 +567,13 @@ extern int goto_emu_game(GAME* game, s16 famicom_rom_id) {
     if (player != NULL) {
         Door_data_c* door_data;
 
+#ifdef TARGET_PC
+        /* VR: the room stays; the NES plays on the floating panel */
+        if (pc_nes_room_start(game, famicom_rom_id)) {
+            Common_Set(current_famicom_rom, famicom_rom_id);
+            return TRUE;
+        }
+#endif
         play->fb_fade_type = FADE_TYPE_OUT_START_EMU;
         play->fb_wipe_type = WIPE_TYPE_FADE_BLACK;
         res = TRUE;

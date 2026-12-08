@@ -21,6 +21,15 @@ static void aUKI_actor_draw(ACTOR* actorx, GAME* game) {
     ACTOR* player_actor = GET_PLAYER_ACTOR_GAME_ACTOR(game);
     GRAPH* graph = game->graph;
     mActor_name_t item;
+#ifdef TARGET_PC
+    xyz_t pc_tip;
+
+    /* VR: a fish on the line hangs in the bobber's place; while it comes
+     * out of the water, only the fish comes in */
+    if (pc_fish_hang_catch(uki) || pc_fish_landing(uki)) {
+        return;
+    }
+#endif
 
     OPEN_POLY_OPA_DISP(graph);
 
@@ -29,6 +38,17 @@ static void aUKI_actor_draw(ACTOR* actorx, GAME* game) {
 
     switch (uki->proc) {
         case aUKI_PROC_CARRY:
+#ifdef TARGET_PC
+            /* VR: hanging on the line, it points up the line to the tip */
+            if (pc_fish_hang_tip(&pc_tip)) {
+                uki->uki_angle.x = search_position_angleX(&actorx->world.position, &pc_tip);
+                uki->uki_angle.y = search_position_angleY(&actorx->world.position, &pc_tip);
+                uki->uki_angle.x += DEG2SHORT_ANGLE2(180.0f);
+                Matrix_RotateY(uki->uki_angle.y, MTX_MULT);
+                Matrix_RotateX(uki->uki_angle.x, MTX_MULT);
+                break;
+            }
+#endif
             aUKI_rotate_calc(uki, game);
             Matrix_RotateY(player_actor->shape_info.rotation.y, MTX_MULT);
             break;

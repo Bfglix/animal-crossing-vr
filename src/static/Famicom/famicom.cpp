@@ -14,6 +14,9 @@ extern "C" {
     void pc_fixnes_cleanup(void);
     void pc_fixnes_reset(void);
 
+    /* VR: the NES is played in the room (m_pc_nes_room.c) */
+    extern int g_pc_nes_in_room;
+
     /* fixNES battery RAM — sync with famicomCommon.bbramp for save persistence */
     extern unsigned char* emuPrgRAM;
     extern unsigned int emuPrgRAMsize;
@@ -1953,8 +1956,13 @@ extern int famicom_init(int rom_idx, Famicom_MallocInfo* malloc_info, int player
         select_game();
         JUTProcBar::getManager()->setVisible(false);
         famicomCommon.low_res_mode = true;
+#ifdef TARGET_PC
+        if (!g_pc_nes_in_room) /* VR room: the game's video mode stays */
+#endif
+        {
         JW_SetFamicomMode(TRUE);
         JW_SetLowResoMode(famicomCommon.low_res_mode);
+        }
         return 0; // success
     }
 
@@ -2206,8 +2214,13 @@ extern int famicom_cleanup() {
     nesrom_filename_strbuf = nullptr;
 
     my_malloc_current = nullptr;
+#ifdef TARGET_PC
+    if (!g_pc_nes_in_room)
+#endif
+    {
     JW_SetLowResoMode(FALSE);
     JW_SetFamicomMode(FALSE);
+    }
     return res;
 }
 
@@ -2796,6 +2809,16 @@ extern void famicom_1frame() {
     ksNesDraw(famicomCommon.wp, famicomCommon.sp);
 #endif
 
+#ifdef TARGET_PC
+    /* VR room: the picture is already on the panel (pc_fixnes_render_frame);
+     * the room's video mode stays and nothing is drawn through GX */
+    if (g_pc_nes_in_room) {
+        if (filer_mode != 0 || filer_demo_mode != FILER_DEMO_MODE_NORMAL) {
+            process_filer_mode();
+        }
+    } else
+#endif
+    {
     if (filer_mode != 0 || filer_demo_mode != FILER_DEMO_MODE_NORMAL) {
         JW_SetLowResoMode(FALSE);
         process_filer_mode();
@@ -2807,6 +2830,7 @@ extern void famicom_1frame() {
     JW_SetFamicomMode(TRUE);
 
     famicom_draw();
+    }
 
     /* If filer mode is enabled, controller 4 L press toggles process profiling bar */
     if (filer_mode_enable && (((JUTGamePad*)gamePad)[3].mButtons.mTrigger & JUTGamePad::L)) {
